@@ -34,11 +34,13 @@ checkout's `/mnt/c/...` path: edit it for yours.
 - `build_m1.sh`: builds into `~/bento/out/m1-<timestamp>`. `BENTO_BASE=1.6.1|1.6.8` picks
   the stock image (`~/bento/stock-<base>`, default 1.6.1). Passes `BE_DISABLE`,
   `BE_ENABLE`, `BE_LABEL`, `BE_TAG` through (see [`mods/m1/README.md`](../../mods/m1/README.md#build-and-test)).
-- `test_m1.sh`: runs the emulated suites against the newest build, on that build's base
-  (manifest `base_label`). A build that leaves feature groups out (manifest `omitted`, e.g. the
-  1.6.8 S3 image) runs only the suites whose groups it contains: the `NEEDS` table in the script
-  says which groups each suite needs, and a skipped suite prints `not run: ...` with the reason.
-  Add a new suite there.
+- `test_m1.sh [BUILD] [options]`: runs the emulated suites against a build (default the newest
+  `~/bento/out/m1-*/`), on that build's base (manifest `base_label`), through `tools/run_suites.py`:
+  in parallel, with a per-suite summary, `results.json` and a nonzero exit on any failure (options
+  such as `--serial`, `-j N`, `--changed main..HEAD`: [`tools/TESTING.md`](../TESTING.md)). A build
+  that leaves feature groups out (manifest `omitted`) runs only the suites whose groups it contains
+  (`SUITES` in `tools/make_kit.py`; add a new suite there, and to the `NEEDS` table here, which only
+  the old loop, `TEST_M1_LEGACY=1`, still uses).
 - `package_m1.sh`: makes a flashing kit under `flash/bento_enhanced-v<version>/`, with the
   stock pair of the build's own base (checked against the manifest's `base_sha256`). It
   contains your stock firmware: keep it private.

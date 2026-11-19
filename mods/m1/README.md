@@ -166,7 +166,8 @@ retrigger sites and the stack frame offsets their trampolines read: test_conditi
 test_retrig build their own frames and call our hooks, so they check our logic on either base but
 stay green with a wrong 1.6.8 site or frame offset. test_notemod_route is the proof for Note Mod's
 routing (sampler, bus_post) on 1.6.8. test_notemod_real (the M4 view objects) needs `step` and
-runs again from S4. Which suites run on a build: `tools/lab-build-wsl/test_m1.sh` (`NEEDS`).
+runs again from S4. Which suites run on a build: `SUITES` in `tools/make_kit.py` (and `tools/run_suites.py`,
+[`tools/TESTING.md`](../../tools/TESTING.md): parallel runs, affected suites, the workflow rule).
 
 **Parity on 1.6.8 (S4+S5, v4.10).** Everything is ported except `mx`: the Mod Matrix page and the External
 INST rows (EXT_BUILD / EXT_EVENT / MX_* hooks), which Jeff deferred. `mx` was split out of `step` (PATCH_GROUPS:

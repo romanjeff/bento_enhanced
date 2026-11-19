@@ -1,0 +1,80 @@
+# Testing bento_enhanced
+
+The emulated suites (`mods/m1/test_*.py`, `p3_golden.py`) run a built image in Unicorn. They take the stock
+`bento1.bin` and a build folder (`build.py --out`, or `make_kit.py --keep-build`). `tools/run_suites.py` runs them,
+in parallel by default; `tools/lab-build-wsl/test_m1.sh` calls it.
+
+## Running
+
+```
+python tools/run_suites.py BUILD                       # full set, parallel (one worker per CPU)
+python tools/run_suites.py BUILD --serial              # full set, one suite after another (the old way)
+python tools/run_suites.py BUILD --changed main..HEAD  # only the suites the changed files can affect
+python tools/run_suites.py BUILD --suites test_step,test_s3_m7
+python tools/run_suites.py BUILD --web                 # also tools/test_web_patch.py (STOCK's folder)
+python tools/suite_map.py --changed main..HEAD         # what --changed would run, and why
+bash tools/lab-build-wsl/test_m1.sh [BUILD] [options]  # WSL: the newest ~/bento/out/m1-*/ by default
+```
+
+`--stock` defaults to `~/bento/stock-<base>/bento1.bin` for the manifest's `base_label`, and is checked against the
+manifest's `base_sha256`. A build that leaves a group out (manifest `omitted`) skips the suites that need it
+(`make_kit.SUITES`): `test_drums` and `test_drum_ui` run only on a `BE_ENABLE=drums` build, so a full check of a
+change that touches the drums is two runs (default build and drums build).
+
+Output: one line per finished job, a per-suite table (`tests ok skipped failures errors jobs span work`), every
+failing test with its traceback, the image's sha256, and `BUILD/test-results-<time>/results.json` (every test id with
+its outcome and time, every job, the image and stock hashes; `logs/` holds each job's full output). Exit 1 on any
+failure, error, crashed job, or a test that was listed but has no record.
+
+How it parallelises: a suite shorter than one chunk (the estimated total / (4 x workers)) runs whole, exactly as
+`python <suite> STOCK BUILD` does. A longer one is listed and split into chunks of whole test classes (a class
+longer than a chunk is split by its methods, each piece running `setUpClass` again), each chunk in its own process
+with its own `TMPDIR`. Chunks start longest first, by the per-test times in `tools/suite_times.json` (refresh with
+`--save-times tools/suite_times.json` after a serial run when the suites change a lot; stale times only cost balance,
+never coverage: every listed test is run and accounted for).
+
+Measured (i7-1165G7: 4 cores / 8 threads, WSL, 2026-11-19, v4.47): default build 646 s serial -> 265 s with -j 8
+(-j 6 260 s, -j 4 290 s); drums build 784 s -> 300 s. The suites are CPU-bound and every test runs about 3.2x slower
+with 8 at once (hyperthreads, all-core clock), so the gain is ~2.5x, not 8x. The same holds the other way: a serial
+run on a loaded machine (other agents' runs) takes ~3x as long (the 2,046 s figure of the earlier baseline). Run one
+full set at a time; peak memory with 8 workers was under 2 GB.
+
+`--compare A.json B.json` checks two results files have the same test ids with the same outcomes (how the parallel
+runner was checked against the serial one).
+
+## Affected suites (`--changed`)
+
+`tools/suite_map.py` maps changed paths to suites. It only decides the **expensive** suites (20 s or more serially:
+test_analog, test_s3_m7, test_note0, test_retrig, test_native_props, test_notemod_real, test_slice, test_step,
+test_synth_ui, p3_golden, and the drums' two); the **cheap** ones (about a minute together) run whenever any firmware
+suite runs. Unknown paths run everything.
+
+| Changed | Runs | Why |
+|---|---|---|
+| `docs/`, `*.md`, `LICENSE`, `tools/addrmap/`, `tools/ghidra-1.6.1/`, `tools/wt_dc.py`, `tools/suite_times.json`, `tools/suite_map.py` | nothing | no input to an image or a suite |
+| `web/`, `tools/export_patch.py`, `tools/test_web_patch.py`, `tools/release_hashes.json`, `.github/workflows/pages.yml` | test_web_patch only | the web patcher's inputs |
+| `mods/m1/build.py`, `bases/`, `diag_shared.h`, `synth_shared.h`, `m4_diag.c`, `m7_diag.c`, `m4.ld`, `m7.ld`, `requirements*.txt`, `tools/make_kit.py`, `tools/run_suites.py`, `tools/lab-build-wsl/` | everything (both builds) | shared by every image or every suite |
+| `m7_*.c` (not `m7_diag.c`) | M7: s3_m7, note0, retrig, notemod_real, slice | one shared m7.elf: any change moves the others |
+| `m4_step.*`, `m4_holdstep.*`, `m4_controls.*`, `m7_controls_input.s` | step, notemod_real, s3_m7, note0, retrig | the step UI writes the settings the M7 player reads |
+| `m4_synth.*` | native_props, synth_ui, drum_ui, drums (+ drums build) | the synth UI ELF; test_analog reads no M4 symbol |
+| `mods/m1/dsp/` | analog, p3_golden, native_props, synth_ui, drums, drum_ui (+ drums build) | dsp.elf holds analog and drums |
+| `tools/carriers/` | test_drums (drums build) | its Carriers class runs gen_carriers.py |
+| `mods/m1/logs/` | test_native_props (+ test_clean_start, cheap) | the card files they replay |
+| a Python module in `mods/m1/` or `tools/display_emulator/` | every suite importing it, directly or not | the real import graph (e.g. `test_diag.py` also runs test_clean_start and test_slice; `p3_golden.py` also test_analog) |
+| anything else | everything | conservative |
+
+The map is a shortcut for iterations, not the gate: it cannot see a change in one ELF that moves another's code
+through a shared layout rule it does not know about. Another check that needs no map: if a change leaves an image's
+`bento1.bin` sha256 unchanged, no firmware suite can see it on that image except through the suite's own code
+(e.g. a drums-only change leaves the default build's hash unchanged). `python tools/test_suite_map.py` tests the map.
+
+## Workflow rule
+
+1. **Implementer**: one full run on the final image, default build (and a drums build when the change touches the
+   drums or anything shared). Log the summary line, the per-suite table and the image sha256 (the runner prints all
+   three; `results.json` has them) in the hand-off.
+2. **Reviewers**: check the logged sha256 is the image under review (rebuild: the build is reproducible) and that the
+   log says ALL PASSED for it; then run targeted checks (`--suites`, `--changed`) for what they question, not the full
+   set again.
+3. **A fix**: rebuild, rerun the affected suites (`--changed <last tested commit>..HEAD`), then one final full run on
+   the final image before any kit is made. That final run's log and hash go with the kit.
