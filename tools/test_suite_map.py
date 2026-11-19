@@ -61,10 +61,58 @@ class Map(unittest.TestCase):
         for t in M.EXPENSIVE + M.SYNTH + M.M7 + M.STEP + M.SYNTH_UI:
             self.assertIn(t, ALL_SUITES)
 
+    def test_release_hashes_run_the_web_suite_and_native_props(self):
+        r = fw("tools/release_hashes.json")                # test_native_props' release-image guards read it
+        self.assertTrue(r["web"])
+        self.assertIn("test_native_props.py", r["firmware"])
+        self.assertTrue(CHEAP <= set(r["firmware"]))
+
+    def test_step_ui_also_runs_the_whole_m4_image_suites(self):
+        r = fw("mods/m1/m4_step.c")
+        self.assertTrue({"test_synth_ui.py", "test_native_props.py"} <= set(r["firmware"]))
+
     def test_mixed_change_is_the_union(self):
         r = fw("docs/x.md", "web/index.html", "mods/m1/m4_step.c")
         self.assertTrue(r["web"])
         self.assertIn("test_step.py", r["firmware"])
+
+
+class ChangedFiles(unittest.TestCase):
+    """changed_files on a scratch repo: renames list both paths; uncommitted changes count unless committed-only."""
+    def setUp(self):
+        import subprocess, tempfile
+        self.tmp = tempfile.TemporaryDirectory()
+        d = Path(self.tmp.name)
+        self.git = lambda *a: subprocess.run(["git", "-C", str(d), "-c", "user.email=t@t", "-c", "user.name=t",
+                                              "-c", "core.autocrlf=false", *a], check=True, capture_output=True)
+        self.git("init", "-q")
+        (d / "mods/m1").mkdir(parents=True); (d / "docs").mkdir()
+        for name in ("m7_stall.c", "m4_step.c", "m4_synth.c"):
+            (d / "mods/m1" / name).write_text("int a;\nint b;\nint c;\n" + name + "\n")
+        self.git("add", "-A"); self.git("commit", "-qm", "base"); self.git("tag", "base")
+        self.git("mv", "mods/m1/m7_stall.c", "docs/m7_stall.c"); self.git("commit", "-qm", "move")
+        (d / "mods/m1/m4_step.c").write_text("changed, unstaged\n")
+        (d / "mods/m1/m4_synth.c").write_text("changed, staged\n"); self.git("add", "mods/m1/m4_synth.c")
+        (d / "mods/m1/new.c").write_text("untracked\n")
+        self.old, M.REPO = M.REPO, d
+
+    def tearDown(self):
+        M.REPO = self.old
+        self.tmp.cleanup()
+
+    def test_rename_lists_the_old_path(self):
+        files = M.changed_files("base..HEAD", worktree=False)
+        self.assertEqual(sorted(files), ["docs/m7_stall.c", "mods/m1/m7_stall.c"])
+        self.assertIn("test_s3_m7.py", M.suites_for(files)["firmware"])
+
+    def test_uncommitted_changes_count(self):
+        files = set(M.changed_files("base..HEAD"))
+        self.assertEqual(files, {"docs/m7_stall.c", "mods/m1/m7_stall.c", "mods/m1/m4_step.c",
+                                 "mods/m1/m4_synth.c", "mods/m1/new.c"})
+
+    def test_clean_range_with_dirty_tree_is_not_empty(self):
+        files = M.changed_files("HEAD..HEAD")                # nothing committed since: the dirty tree still counts
+        self.assertIsNone(M.suites_for(files)["firmware"])   # mods/m1/new.c: no rule -> everything
 
 
 if __name__ == "__main__":

@@ -301,7 +301,10 @@ def main():
     ap.add_argument("-j", "--jobs", type=int, default=os.cpu_count() or 1, help="workers (default: CPU count)")
     ap.add_argument("--serial", action="store_true", help="each suite whole, one after another (test_m1.sh's way)")
     ap.add_argument("--suites", help="comma-separated suite files (test_analog.py,...) to run, of those the build has")
-    ap.add_argument("--changed", metavar="GIT_RANGE", help="run the suites tools/suite_map.py maps the changed files to")
+    ap.add_argument("--changed", metavar="GIT_RANGE", help="run the suites tools/suite_map.py maps the changed files to "
+                    "(committed in GIT_RANGE plus uncommitted changes)")
+    ap.add_argument("--committed-only", action="store_true",
+                    help="with --changed: leave out uncommitted (staged, unstaged, untracked) changes")
     ap.add_argument("--web", action="store_true", help="also run tools/test_web_patch.py (STOCK's folder)")
     ap.add_argument("--results", help="results folder (default BUILD/test-results-<time>)")
     ap.add_argument("--times", default=str(TIMES), help="per-test time estimates (default tools/suite_times.json)")
@@ -345,9 +348,12 @@ def main():
     if a.changed:
         sys.path.insert(0, str(REPO / "tools"))
         import suite_map
-        files = suite_map.changed_files(a.changed)
+        files = suite_map.changed_files(a.changed, worktree=not a.committed_only)
         sel = suite_map.suites_for(files)
         print(suite_map.describe(sel, files))
+        if sel["drums"] and "drums" in man.get("omitted", []):
+            print("NOTE: this change also needs a run on a BE_ENABLE=drums build (this build leaves the drums out, "
+                  "so test_drums / test_drum_ui are not run here).", flush=True)
         if sel["firmware"] is not None:
             only = set(sel["firmware"]) if only is None else only & set(sel["firmware"])
         a.web = a.web or sel["web"]

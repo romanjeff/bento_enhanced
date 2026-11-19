@@ -9,7 +9,7 @@ in parallel by default; `tools/lab-build-wsl/test_m1.sh` calls it.
 ```
 python tools/run_suites.py BUILD                       # full set, parallel (one worker per CPU)
 python tools/run_suites.py BUILD --serial              # full set, one suite after another (the old way)
-python tools/run_suites.py BUILD --changed main..HEAD  # only the suites the changed files can affect
+python tools/run_suites.py BUILD --changed main..HEAD  # only the suites the changed files can affect (+ uncommitted)
 python tools/run_suites.py BUILD --suites test_step,test_s3_m7
 python tools/run_suites.py BUILD --web                 # also tools/test_web_patch.py (STOCK's folder)
 python tools/suite_map.py --changed main..HEAD         # what --changed would run, and why
@@ -47,15 +47,19 @@ runner was checked against the serial one).
 `tools/suite_map.py` maps changed paths to suites. It only decides the **expensive** suites (20 s or more serially:
 test_analog, test_s3_m7, test_note0, test_retrig, test_native_props, test_notemod_real, test_slice, test_step,
 test_synth_ui, p3_golden, and the drums' two); the **cheap** ones (about a minute together) run whenever any firmware
-suite runs. Unknown paths run everything.
+suite runs. Unknown paths run everything. `--changed RANGE` takes the files changed in `RANGE` **plus every
+uncommitted change** (staged, unstaged, untracked), since the image under test is built from the working tree;
+`--committed-only` leaves those out. Renames count both paths (`git diff --no-renames`). When the change needs the
+drums build and this build leaves the drums out, the runner prints a NOTE to run it on a `BE_ENABLE=drums` build.
 
 | Changed | Runs | Why |
 |---|---|---|
 | `docs/`, `*.md`, `LICENSE`, `tools/addrmap/`, `tools/ghidra-1.6.1/`, `tools/wt_dc.py`, `tools/suite_times.json`, `tools/suite_map.py` | nothing | no input to an image or a suite |
-| `web/`, `tools/export_patch.py`, `tools/test_web_patch.py`, `tools/release_hashes.json`, `.github/workflows/pages.yml` | test_web_patch only | the web patcher's inputs |
+| `web/`, `tools/export_patch.py`, `tools/test_web_patch.py`, `.github/workflows/pages.yml` | test_web_patch only | the web patcher's inputs |
+| `tools/release_hashes.json` | test_web_patch + test_native_props | the patcher's hashes; test_native_props' release-image guards read it |
 | `mods/m1/build.py`, `bases/`, `diag_shared.h`, `synth_shared.h`, `m4_diag.c`, `m7_diag.c`, `m4.ld`, `m7.ld`, `requirements*.txt`, `tools/make_kit.py`, `tools/run_suites.py`, `tools/lab-build-wsl/` | everything (both builds) | shared by every image or every suite |
 | `m7_*.c` (not `m7_diag.c`) | M7: s3_m7, note0, retrig, notemod_real, slice | one shared m7.elf: any change moves the others |
-| `m4_step.*`, `m4_holdstep.*`, `m4_controls.*`, `m7_controls_input.s` | step, notemod_real, s3_m7, note0, retrig | the step UI writes the settings the M7 player reads |
+| `m4_step.*`, `m4_holdstep.*`, `m4_controls.*`, `m7_controls_input.s` | step, notemod_real, s3_m7, note0, retrig, synth_ui, native_props | the step UI writes the settings the M7 player reads; synth_ui / native_props boot the whole M4 image (`.data` copy, registry build) |
 | `m4_synth.*` | native_props, synth_ui, drum_ui, drums (+ drums build) | the synth UI ELF; test_analog reads no M4 symbol |
 | `mods/m1/dsp/` | analog, p3_golden, native_props, synth_ui, drums, drum_ui (+ drums build) | dsp.elf holds analog and drums |
 | `tools/carriers/` | test_drums (drums build) | its Carriers class runs gen_carriers.py |
@@ -78,3 +82,24 @@ through a shared layout rule it does not know about. Another check that needs no
    set again.
 3. **A fix**: rebuild, rerun the affected suites (`--changed <last tested commit>..HEAD`), then one final full run on
    the final image before any kit is made. That final run's log and hash go with the kit.
+
+## Backlog (review of d15716c, LOW findings not fixed)
+
+- **`*.md` matches at any depth** (e.g. `mods/m1/dsp/daisysp/README.md`): fine while no suite hashes or reads a `.md`.
+- **Equivalence was runner vs runner**: serial and parallel both ran through `run_suites`' worker, not the legacy raw
+  `python suite STOCK BUILD` loop (`TEST_M1_LEGACY=1`). Per-suite counts match the old baseline and the whole-suite
+  path is a `runpy` `__main__` run, so the risk is small; one legacy-vs-runner `--compare` would close it.
+- **Leftover temp dirs**: test_drums' kick_ref and carriers `mkdtemp` folders stay in `RESULTS/tmp/` (the runner
+  removes only empty tmp dirs).
+- **Crash bookkeeping**: a whole-suite crash shows that suite as 1 test / 1 error (its per-test records are lost).
+  It is still loud and exits 1.
+- **CRLF**: `test_m1.sh` is CRLF in the Windows checkout, so running it from `/mnt/c` needs an LF clone (or `tr`).
+  Predates this branch; a `.gitattributes` `*.sh text eol=lf` would fix it.
+- **Results folder name** has 1-second resolution: two runs of one build started in the same second share a folder
+  (use `--results DIR` to separate them).
+- **`make_kit.py --test`** still runs suites one at a time; it could call the runner. The `NEEDS` table in
+  `test_m1.sh` is used only by the legacy loop.
+
+Fixed from that review: `release_hashes.json` now selects test_native_props (MEDIUM); `--changed` includes
+uncommitted changes (MEDIUM); renames list both paths (LOW-MEDIUM); the step/hold rule also selects test_synth_ui and
+test_native_props, and the drums-build NOTE (LOWs, one line each).

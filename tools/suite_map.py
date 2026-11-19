@@ -29,7 +29,10 @@ EXPENSIVE = ("test_analog.py", "test_s3_m7.py", "test_note0.py", "test_retrig.py
 SYNTH = ("test_analog.py", "p3_golden.py", "test_native_props.py", "test_synth_ui.py", "test_drums.py",
          "test_drum_ui.py")
 M7 = ("test_s3_m7.py", "test_note0.py", "test_retrig.py", "test_notemod_real.py", "test_slice.py")
-STEP = ("test_step.py", "test_notemod_real.py", "test_s3_m7.py", "test_note0.py", "test_retrig.py")
+# STEP also takes the two suites that boot the whole default M4 image (reset .data copy, registry build: m4_step's
+# keys sit beside the synth's np_keys in it), so a cross-ELF effect of a step / hold change is seen (review, low).
+STEP = ("test_step.py", "test_notemod_real.py", "test_s3_m7.py", "test_note0.py", "test_retrig.py",
+        "test_synth_ui.py", "test_native_props.py")
 SYNTH_UI = ("test_native_props.py", "test_synth_ui.py", "test_drum_ui.py", "test_drums.py")
 
 # (glob, expensive suites | ALL | "none" | "web", drums build too, why). First match wins; globs are repo-relative.
@@ -48,7 +51,10 @@ RULES = [
     ("web/*", "web", False, "web patcher (tools/test_web_patch.py)"),
     ("tools/export_patch.py", "web", False, "web patch exporter"),
     ("tools/test_web_patch.py", "web", False, "the web patcher's suite"),
-    ("tools/release_hashes.json", "web", False, "release hashes (web patcher, make_kit's verdict)"),
+    # read by the web patcher AND by test_native_props (its guards that the default build at a release is that
+    # release's image, and that every release has a DEFAULT_GROUPS entry): both
+    ("tools/release_hashes.json", ("web", "test_native_props.py"), False,
+     "release hashes (web patcher; test_native_props' release-image guards; make_kit's verdict)"),
     (".github/workflows/pages.yml", "web", False, "web deploy guard (test_web_patch (e))"),
     # every suite: shared inputs
     ("mods/m1/build.py", ALL, True, "the build: every image changes"),
@@ -141,8 +147,10 @@ def suites_for(paths):
             firmware = ALL
         elif suites == "web":
             web = True
-        elif suites != "none" and firmware is not ALL:
-            firmware |= set(suites)
+        elif suites != "none":
+            web |= "web" in suites                                   # a tuple may name the web suite too
+            if firmware is not ALL:
+                firmware |= set(suites) - {"web"}
     if firmware is not ALL and firmware:
         sys.path.insert(0, str(REPO / "tools"))
         from make_kit import SUITES
@@ -155,11 +163,22 @@ def suites_for(paths):
     return {"firmware": firmware, "web": web, "drums": drums or firmware is ALL, "why": why}
 
 
-def changed_files(git_range):
-    r = subprocess.run(["git", "-C", str(REPO), "diff", "--name-only", git_range], capture_output=True, text=True)
+def _git(*args):
+    r = subprocess.run(["git", "-C", str(REPO), *args], capture_output=True, text=True)
     if r.returncode != 0:
-        sys.exit(f"ERROR: git diff --name-only {git_range}: {r.stderr.strip()}")
+        sys.exit(f"ERROR: git {' '.join(args)}: {r.stderr.strip()}")
     return [l for l in r.stdout.splitlines() if l.strip()]
+
+
+def changed_files(git_range, worktree=True):
+    """Files changed in GIT_RANGE, plus (worktree=True, the default) every uncommitted change: staged, unstaged and
+    untracked (not ignored), since the image under test is built from the working tree, not from the last commit.
+    --no-renames: a rename lists both its old and its new path (the old one may have left the build)."""
+    files = _git("diff", "--no-renames", "--name-only", git_range)
+    if worktree:
+        dirty = _git("diff", "--no-renames", "--name-only", "HEAD") + _git("ls-files", "--others", "--exclude-standard")
+        files += [p for p in dirty if p not in files]
+    return files
 
 
 def describe(sel, files):
@@ -178,6 +197,8 @@ if __name__ == "__main__":
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("files", nargs="*")
     ap.add_argument("--changed", metavar="GIT_RANGE")
+    ap.add_argument("--committed-only", action="store_true",
+                    help="with --changed: leave out uncommitted (staged, unstaged, untracked) changes")
     a = ap.parse_args()
-    files = changed_files(a.changed) if a.changed else a.files
+    files = changed_files(a.changed, worktree=not a.committed_only) if a.changed else a.files
     print(describe(suites_for(files), files))
