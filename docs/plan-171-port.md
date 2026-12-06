@@ -76,23 +76,28 @@ Decisions (Claude for Jeff; they override the review designs in evidence/171/p0)
   0xDEADBEEF all land: test_slice). RAMCHK axi `0x2404DB48..0x2404DB80` (56 B), slice `0x2404DB80..0x24050000`.
   `build.py m7_stack_move`: all twelve literals or none (each old value exactly 6 times aligned and raw, at the table's
   addresses; the reading code's shas; no other stock word into the freed heap tail or our RAM); `check_stack_moved`
-  after the build (neither old value left anywhere, also not in our code).
+  after the build (neither old value left anywhere as a literal word). That scan cannot see our C's code (the compiler
+  builds a bound with movw/movt; P0 test review, mutants E1/E3), so each ELF keeps its compiled bounds as `be_m7_bounds`
+  (diag_shared.h `M7_BOUNDS_WITNESS`, moved bases only) and `check_c_stack_bounds` refuses any pair but the moved one.
 - **D2 placement**: trampolines `0x080D8400` and the clean-start stub `0x080D8800` stay in bank 1 (the stub runs before
   stock's MPU setup; poly AT's T3 branch reaches 1 MB); window A `0x080D8900..0x080E0000` for the hot DSP later; the M7 C
   code and the input hook start the bank-2 run at APPEND_FROM `0x081C5A00`, then the M4 blocks, DSP cold to the ceiling
   `0x081DFE98` (`proven_max` 0x19FE98 on 1.7.1 only). Flash guard on every write (`flash_guard`).
 - **D3** the stub zeroes `0x2404DB48..0x24050000` with `strd` (`clean_strd`); 1.6.x keeps its `str` stub.
-- **D4** groups: core + bbox + trace (trace default-on as on 1.6.8; stall, irq30 off); version 5.00; m7_flags NOTES_ABOVE_127 + PLAY_COUNT_WRAP (inert); m4_flags `-mstrict-align` only.
+- **D4** groups: core + bbox + trace (trace default-on as on 1.6.8; stall, irq30 off); version 5.00; m7_flags NOTES_ABOVE_127 + PLAY_COUNT_WRAP (inert); m4_flags `-mstrict-align` + `-DBE_REGION_UNTAKEN` + `-DBE_ALLOC_ATOMIC`.
 - **D5** `m4_diag.c` static asserts: RAMCHK top/axi non-empty (a drums build on 1.7.1 fails to compile until it makes
   room; checked: the assert fires with the 1.7.1 header).
 - **D6** new names (facts.py NEW, status "new" in stock_171 only, with fingerprints): M7_SP_LITS, OUR_M7_STACK_TOP / _HEAP_END,
   BOOT_CHECK*, STACK_CANARY* (entry 0x08091E40), STACK_SENTINEL*, HEAP_FREE* (entry 0x080AB60C), HEAP_MALLOC*,
   APPEND_WINDOW_WORDS / _DECODES, OUR_RAM_DECODES, the literal readers. Tests decide by BASE_SETTINGS, not S.has().
 
-Also: the M4 no longer reads the Region when the poly cap is not built (`BE_NO_POLY_CAP`: P0 printed the last run's
-SDRAM as curve stats; no 1.6.x default image changes). Image: 0x18F900 B (66,968 B under the ceiling), M7 code 2,990 B,
-black box 19,228 B, 27 writes (23 + the four trace sites), trampolines 152 B at 0x080D8400. Tests: test_layout (new), test_slice StackHeapShift (new), the core suites base-aware,
-`tools/test_build_identity.py` (1.6.8 default / drums, 1.6.1).
+Also: on 1.7.1 the M4 does not read the Region (P0 printed the last run's SDRAM as curve stats). The switch is per base
+(`BE_REGION_UNTAKEN`, BASE_SETTINGS m4_flags), not `BE_NO_POLY_CAP`: keyed on that, 254214a changed 1.6.1's
+`BE_DISABLE=poly_cap` bisect image (identity review; the 1.6.1 and 1.6.8 poly_cap bisects are now pinned at 5ef2f1d).
+Image: 0x18F900 B (66,968 B under the ceiling), M7 code 3,000 B, black box 19,236 B (both + 8 B for be_m7_bounds), 27
+writes (23 + the four trace sites), trampolines 152 B at 0x080D8400. Tests: test_layout (new), test_slice StackHeapShift
+(new), the core suites base-aware, `tools/test_build_identity.py` (1.6.8 default / drums / poly_cap bisect, 1.6.1
+default / poly_cap bisect).
 
 trace (reviewed 2026-12-05, each value re-measured by a skeptic; facts.py REVIEWED): H_INPUT_SITE `0x0805B420`
 (push.w {r4-r9,lr}), H_SEND_SITE `0x080678A8` (inside msg_send 0x080678A0), H_RING_SITE `0x08085C60`, H_CONSUME_SITE
@@ -100,8 +105,9 @@ trace (reviewed 2026-12-05, each value re-measured by a skeptic; facts.py REVIEW
 0x1F2 -> 0x21A and new 0x214/0x215 cases, none read by h_input); no branch targets site + 2 / + 4. Built image checked
 (scratch vtrace.py): each site's b.w decodes to its trampoline in bank 1 and re-encodes to the same bytes, the
 trampoline calls its h_* in bank 2, replays the stock 4 bytes and resumes at site + 4. With m7_stack_move build.py
-passes `-DBE_M7_STACK_MOVED`, and diag_shared.h refuses to compile without OUR_M7_STACK_TOP / OUR_M7_HEAP_END (so
-diag_sp / the heap walk cannot fall back to stock's bounds silently; checked: the #error fires without them).
+passes `-DBE_M7_STACK_MOVED` (also to the reference scan), and diag_shared.h refuses to compile unless the flag and
+OUR_M7_STACK_TOP / OUR_M7_HEAP_END come together, either way round, and selects the bounds by the flag (so diag_sp / the
+heap walk cannot fall back to stock's bounds silently; checked: the #error fires without the flag on 1.7.1).
 
 Open after P0:
 - trace notes for later groups: H_SEND's 147 callers are 144 bl + 3 b.w tail calls (h_send logs the outer caller
@@ -111,9 +117,22 @@ Open after P0:
   H_INPUT's new key table 0x952B and bound 0x21A (outside P0).
 - Device: the first 1.7.1 boot (bank-1 stub, moved stack) with a recovery image ready; MR3 before any release (the
   heap is 3,904 B smaller; v3.15's SPACED failure followed a 2.4 KB cut).
-- Core reads entries the generator accepted without a person's review (matcher exact / moved, e.g. FS_*, UWTICK,
-  UI_BUMP_*, M4_TICK_MS, M7_HEAP_FREELIST, XHEAP_*): review them before the first device build.
-- P1: poly AT's bcond_w from POLY_SITE reaches bank 1 only (the trampolines are there); check_dsp_assumptions needs a
+- Done 2026-12-06: the 19 core / bbox entries the generator had accepted (FS_*, UI_BUMP_*, XHEAP_*, M4_POOL_*,
+  M4_TICK_MS, UWTICK, M7_HEAP_FREELIST, DTCM_USED, AXI_USED, SHARED_POOL_LEFT, LINK_REBOOTS, M4_WD_COUNTERS) are
+  facts.py REVIEWED, each value re-measured by a skeptic (no value changed). Open from that review (I): our 256 KB
+  allocation in init() (defaultTask) can race stock's unlocked bump allocator from pcmStreamer, which on 1.7.1 also
+  allocates the plugin manager's buffers around boot. Fixed on 1.7.1 (BE_ALLOC_ATOMIC in stock_171 m4_flags): init's
+  two calls run inside cpsid i .. msr primask (the allocator never blocks; the preflight rules out its overflow fault),
+  test_layout AllocAtomic checks both calls are masked (negative control: the unmasked build fails it). Residual (I): a
+  stock caller preempted inside its own two-instruction load/store window by our task is not covered;
+  dump_after_save (pcmStreamer) and poll() (defaultTask) share M4H->r[2] and the log buffer without a lock (RAM copy
+  only); the f_write / f_close users behind function tables and the SD write driver were not compared with 1.6.8.
+  Device check on the first boot: 'ram bump free=' and stock's 'CM4 heap remaining' against 1.6.8.
+- Test review (2026-12-06): the zero-literal RAM entries (LOAD_RING, PANEL_*, AUDIO_DMA_EVENTS) are derived from
+  stock's code in test_layout ZeroLiteralRam (1.7.1 witnesses); poly AT's reach to the trampolines is test_layout
+  PolyAtReach (POLY_SITE still a draft); every base's ceiling <= 0x081DFE98 is asserted.
+- P1: poly AT's bcond_w from POLY_SITE reaches bank 1 only (the trampolines are there; test_layout PolyAtReach checks it
+  with the draft POLY_SITE, P1 reviews the site); check_dsp_assumptions needs a
   per-base alignment for window A (0x080D8900 is not 4 KB aligned).
 
 ## Plugins

@@ -58,6 +58,9 @@ M4_FROM = 0x08100000            # the M4 half of the main image: code there runs
 import build as B
 SETTINGS = B.BASE_SETTINGS[S.module]
 MOVED = bool(SETTINGS.get("m7_stack_move"))
+# P0 review: the M4 skips the Region by a per-base switch (m4_diag.c counters), not by poly_cap being left out: a 1.6.1
+# BE_DISABLE=poly_cap bisect keeps v3.70's read (taken = 1)
+REGION_UNTAKEN = "-DBE_REGION_UNTAKEN" in SETTINGS["m4_flags"]
 M7_SP = S.OUR_M7_STACK_TOP if MOVED else S.M7_STACK_TOP          # the M7's initial MSP in this image
 M7_HEAP_TOP = S.OUR_M7_HEAP_END if MOVED else S.M7_HEAP_END      # its heap end = stack bottom in this image
 HEAP_LITS = tuple(S.M7_HEAP_END_LITS) + tuple(S.M7_STACK_BOTTOM_LITS)   # every literal of the heap end (6 on every base)
@@ -1031,19 +1034,37 @@ class ReadinessDiagnostics(FatFsRig):
         self.hb(2)
         self.assertEqual(left(), 3405824 - 0xC000, "once")
 
+    def test_m4_classifies_min_msp_by_this_images_stack_bounds(self):
+        """P0 test review: the M4's summary (m4_diag.c counters) adds '(N B above bottom)' only for an MSP inside this image's
+        M7 stack, [M7_STACK_BOTTOM, M7_STACK_TOP) (diag_shared.h; 1.7.1: the moved pair). On a moved base an MSP between the
+        moved top and stock's top is off the stack, one between the moved bottom and stock's bottom is on it: M4 C still using
+        stock's bounds fails here (the M7's own probe: StackBounds)."""
+        self.ready()
+        cases = [(M7_HEAP_TOP, 0), (M7_HEAP_TOP + 0x100, 0x100), (M7_SP - 4, M7_SP - 4 - M7_HEAP_TOP), (M7_SP, None),
+                 (M7_HEAP_TOP - 4, None)]
+        if MOVED:
+            self.assertLess(M7_SP, S.M7_STACK_TOP); self.assertLess(M7_HEAP_TOP, S.M7_HEAP_END)   # the move is down
+            cases += [(M7_SP + 0x80, None), (S.M7_STACK_TOP - 4, None), (S.M7_HEAP_END - 4, S.M7_HEAP_END - 4 - M7_HEAP_TOP)]
+        for msp, above in cases:
+            with self.subTest(msp=hex(msp)):
+                w32(self.u, RINGSTAT + 12, msp)
+                got = re.findall(rf"m7 stack min_msp={msp:08x}(?: \((\d+) B above bottom\))? min_sp=", self.save_text())
+                self.assertTrue(got, "the summary prints min_msp")
+                self.assertEqual(got[-1], "" if above is None else str(above))
+
     def test_m4_prints_the_stats_at_the_fixed_address(self):
         self.ready()
         self.assertEqual(r32(self.u, D2 + 0x1E0 + 4), self.REGION, "published by the M4")
         stats = (11, 22, 33, 44, 0xDDDD, 55, 66, 0x77, 0x88, 0x99, 170)    # +32..+75; +48 is midi_q, not printed
         self.u.mem_write(self.REGION + 32, struct.pack("<11I", *stats))
         text = self.save_text()
-        if "poly_cap" in OMITTED:     # P0 (1.7.1): no poly cap, nothing takes or zeroes the Region: the M4 never reads it
+        if REGION_UNTAKEN:            # P0 (1.7.1): no poly cap, nothing takes or zeroes the Region: the M4 never reads it
             self.assertNotIn("curves started=", text)
             return
         self.assertIn(" | curves started=11 sent=22 late=33 skipped=44 peak players=55 thinned=66 last dest=00000077", text)
         self.assertIn(" | internal dest=00000088 live=00000099 posts=170", text)
 
-    @unittest.skipIf("poly_cap" in OMITTED, "no poly cap: the M4 reads no Region at all (test_m4_prints_the_stats_at_the_fixed_address)")
+    @unittest.skipIf(REGION_UNTAKEN, "no poly cap: the M4 reads no Region at all (test_m4_prints_the_stats_at_the_fixed_address)")
     def test_m4_follows_no_other_region_pointer(self):
         self.ready()
         for other in (0xC6100000, self.REGION + 32, self.REGION - 32, 0):  # addr-ok: harness

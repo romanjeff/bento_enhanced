@@ -224,15 +224,25 @@ typedef struct {
     u32 heartbeat; /* bumped on every queue read: stops when the M7 stops */
     u32 r[2];
 } RingStat; /* 32 bytes */
-#if defined(BE_M7_STACK_MOVED) && !(defined(S_OUR_M7_STACK_TOP) && defined(S_OUR_M7_HEAP_END))
-#error "m7_stack_move base without reviewed OUR_M7_STACK_TOP / OUR_M7_HEAP_END: stock bounds would be silently wrong"
+/* P0: both ways round. A moved base without the moved bounds would silently use stock's; moved bounds without the move
+ * (a table entry, the flag not passed) would silently use bounds the image does not have. */
+#if defined(BE_M7_STACK_MOVED) != defined(S_OUR_M7_STACK_TOP) || defined(BE_M7_STACK_MOVED) != defined(S_OUR_M7_HEAP_END)
+#error "BE_M7_STACK_MOVED (build.py m7_stack_move) and the table's OUR_M7_STACK_TOP / OUR_M7_HEAP_END must come together"
 #endif
-#ifdef S_OUR_M7_STACK_TOP                 /* P0 (1.7.1): build.py moves the M7 stack and the heap end down (m7_stack_move) */
+#ifdef BE_M7_STACK_MOVED                  /* P0 (1.7.1): build.py moves the M7 stack and the heap end down (m7_stack_move) */
 #define M7_STACK_TOP S_OUR_M7_STACK_TOP
 #define M7_STACK_BOTTOM S_OUR_M7_HEAP_END
 #else
 #define M7_STACK_TOP S_M7_STACK_TOP    /* initial M7 MSP */
 #define M7_STACK_BOTTOM S_M7_HEAP_END /* stock M7 stack bottom (heap end below it) */
+#endif
+/* P0 review: the bounds the C was compiled with, kept as data in each ELF (m7_diag.c, m4_diag.c). The code builds them with
+ * movw/movt, never a literal word, so check_stack_moved's word scan cannot see stale bounds; build.py check_c_stack_bounds
+ * reads be_m7_bounds and refuses anything but the moved pair. Moved bases only: the 1.6.x images keep their bytes. */
+#ifdef BE_M7_STACK_MOVED
+#define M7_BOUNDS_WITNESS __attribute__((used, retain)) const u32 be_m7_bounds[2] = {M7_STACK_BOTTOM, M7_STACK_TOP};
+#else
+#define M7_BOUNDS_WITNESS
 #endif
 #define RINGSTAT ((volatile RingStat *)SLICE(0x200u))
 #define MIDI_RING_SLOTS 16u

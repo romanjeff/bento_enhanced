@@ -323,6 +323,82 @@ REVIEWED = {
                  "flags; the trampoline restores APSR anyway); 71 bl callers (1.6.8 69); r0 = queue, r1 = index "
                  "(h_consume acts on index 0 only), r2 = destination, which the trampoline saves before its "
                  "mov r2,lr and restores before the replay"),
+    # ======== P0 entries2 review (2026-12-06): core / bbox entries the generator had accepted (exact / moved) ========
+    # Each measured on stock 1.7.1 (sha 565ae126...) from the code with scratch p0/entries2/rx.py (capstone, every-halfword
+    # PC-relative decode, bl index). M = measured, I = inferred. Every value re-measured by an independent skeptic (own scripts,
+    # scratch sk/): all 19 CONFIRMED; the parts it did not re-measure are marked 'I (not re-measured)' below. Fixer 2026-12-06:
+    # AXI_USED's base 0x24001200 (0x080A5CEE) and M4_POOL_CUR's .data init 0x24080000 measured (M).
+    # ---- FatFS (bbox card writer: m4_diag.c F_OPEN / F_READ / F_WRITE / F_CLOSE) ----
+    "FS_OPEN": dict(value=0x081223AC,
+                    evidence="M: 0x081223AA..0x08122DCC (2,594 B: f_open, f_read, f_write, f_close and their local helpers) is "
+                             "byte-identical to 1.6.8 0x081204B2..0x08120ED4 (delta 0x1EF8, no PC-relative literal in the run); its "
+                             "28 out-of-run callees: 24 with the first 48 bytes identical at the same delta, 4 differ only in bl "
+                             "targets / a RAM literal (the diskio driver table 0x30020898, get_fattime's HAL calls, clmt_clust's "
+                             "__aeabi_uldivmod). So the FIL layout (I: highest field cltbl +0x50, so 0x54 used; FILE_WRITER memsets 0x58 = m4_diag.c's u32[22]) and the mode "
+                             "bits (FA_OPEN_APPEND 0x30) are 1.6.8's; validate 0x081202EE takes no lock (FF_FS_REENTRANT 0, no "
+                             "FF_FS_LOCK in f_close). 21 bl callers (I (not re-measured): all rooted in the pcmStreamer task (0x08116AD9, osThreadDef "
+                             "0x081A692C) except BitmapFile::SaveToFile 0x0816C750 (defaultTask, also on 1.6.8): the skeptic confirmed only the BitmapFile caller and the pcmStreamer osThreadDef)"),
+    "FS_READ": dict(value=0x081226C8, evidence="M: f_read (fp, buf, n, &done) inside FS_OPEN's identical run (1.6.8 0x081207D0 + "
+                                               "0x1EF8); 37 callers (I (not re-measured): all pcmStreamer-rooted)"),
+    "FS_WRITE": dict(value=0x08122868, evidence="M: f_write (fp, buf, n, &done) inside FS_OPEN's identical run (1.6.8 0x08120970 + "
+                                                "0x1EF8): validate, *done = 0 (str r3,[r8]), fp->err +0x31, flag +0x30, fptr +0x38"),
+    "FS_CLOSE": dict(value=0x08122BD8, evidence="M: f_close (fp) inside FS_OPEN's identical run (1.6.8 0x08120CE0 + 0x1EF8): "
+                                                "f_sync 0x08122A8A, validate, fp->obj.fs = 0"),
+    # ---- M4 allocators (m4_diag.c: BUMP_CUR / BUMP_END / the buffer allocation, XHEAP_*, the M7MEM line's m4 pool) ----
+    "UI_BUMP_ALLOC": dict(value=0x08104E70,
+                          evidence="M: its 19 instructions = 1.6.8 0x08104DB4 but for the error bl target: n rounded up to 32, r0 = old [0x30000050], "
+                                   "[0x30000050] = old + n stored BEFORE the compare with [0x3000004C], over -> 'ERROR: No more "
+                                   "extended memory: crash' (bl 0x08104E68, 0x081262B0): m4_diag.c's preflight stays required. Free "
+                                   "getter 0x08104EAC = [0x3000004C] - [0x30000050] ('CM4 heap remaining'). M4 .data (LMA 0x081C5868 -> "
+                                   "0x30000000): cur 0xC6000000, end 0xC8000000 (32 MB SDRAM, as 1.6.8). 48 bl callers (1.6.8: 35); the "
+                                   "new ones include the plugin manager's one-shot buffers (0x0817D50A.., 0x0817DADA..: 0x2600, 0x900, "
+                                   "0x43800, 0x10000, 0xFF00) and an image buffer checked against the free getter first (0x08170C2E)"),
+    "UI_BUMP_CUR": dict(value=0x30000050, evidence="M: literal count 2 / 2, both in UI_BUMP_ALLOC and its free getter (cursor, "
+                                                   "advance-only: no other writer); init 0xC6000000; 1.6.8 0x3000004C (+4: the M4 .data "
+                                                   "words 0x30000040.. all moved +4)"),
+    "UI_BUMP_END": dict(value=0x3000004C, evidence="M: literal count 2 / 2 (UI_BUMP_ALLOC's limit, the free getter); init 0xC8000000"),
+    "XHEAP_CUR": dict(value=0x30000048,
+                      evidence="M: literal count 2 / 2: allocator 0x08104EC0 (= 1.6.8 0x08104E04, 36 instructions, but for the error bl) new = cur - (round32(n) + "
+                               "0x10), fails if [XHEAP_FLOOR] > new; free 0x08104F2C resets it to 0xC1000000 when the list "
+                               "(0x30001164) empties; init 0xC1000000"),
+    "XHEAP_FLOOR": dict(value=0x30000044, evidence="M: literal count 1 / 1 (the allocator's floor compare); init 0xC0200000"),
+    "M4_POOL_CUR": dict(value=0x30000054,
+                        evidence="M: literal count 1 / 1: the M4 top-down AXI allocator 0x08104F6C (= 1.6.8 0x08104EB0, 23 instructions identical): "
+                                 "used = [M4_POOL_USED] + round32(n), cap 0x30000, cur -= n; init 0x24080000 (floor 0x24050000)"),
+    "M4_POOL_USED": dict(value=0x30001168, evidence="M: literal count 1 / 1 (2 readers), the same allocator's used counter"),
+    # ---- ticks ----
+    "M4_TICK_MS": dict(value=0x3002042C,
+                       evidence="M: literal count 2 / 2: HAL_IncTick 0x0811724C ([tick] += byte [0x300000C0], init 1) called "
+                                "by the M4 SysTick handler 0x08108052 (vector 0x0810003C, after its bl 0x08123B54) and 0x08116C58 "
+                                "(if [r0] == TIM2 0x40000000; names I) (2 callers, as 1.6.8); HAL_GetTick 0x08117264 returns it (61 callers)"),
+    "UWTICK": dict(value=0x24020AA0,
+                   evidence="M: literal count 2 / 2: HAL_GetTick 0x080441E0 (96 callers, as 1.6.8) and HAL_IncTick 0x08044280 "
+                            "([uwTick] += byte [0x240001C8], .data init 1), reached by b.w from the SysTick vector 0x0804BDC1; "
+                            "same flash addresses and code as 1.6.8 (1.6.8 literal 0x2401EDB8), only the literal moved (I (not re-measured): .data init 1, end of .bss below M7_HEAP_START)"),
+    # ---- M7 memory counters (m7_diag.c d0_publish -> the M7MEM line) ----
+    "M7_HEAP_FREELIST": dict(value=0x24000178,
+                             evidence="M: literal count 2 / 2 (5 readers): free 0x080AB640 (behind HEAP_FREE 0x080AB60C) and "
+                                      "malloc 0x080AB918 (HEAP_MALLOC): the head holds a node address, node +0 next, +4 size, "
+                                      "address-ordered best fit with coalescing: d0_publish's walk (G(p) next, G(p + 4) size) holds"),
+    "DTCM_USED": dict(value=0x2401B238,
+                      evidence="M: literal count 2 / 2: pool allocator 0x080A5BA0 bumps it from 0x20000000 under 0x20000; "
+                               "BOOT_CHECK 0x080A58E0 prints it as '  DTCM   %u used, %u free' (0x20000 - it)"),
+    "AXI_USED": dict(value=0x24000550,
+                     evidence="M: literal count 2 / 2: the same allocator bumps it from 0x24001200 (ldr at 0x080A5CEE) under 0x1A000; BOOT_CHECK "
+                              "prints '  AXI    %u used, %u free' (0x1A000 - it) and checks its 0x1000 floor"),
+    "SHARED_POOL_LEFT": dict(value=0x2400016C,
+                             evidence="M: literal count 2 / 2: the same allocator subtracts from it (cursor 0x24000168 advances); "
+                                      "BOOT_CHECK prints '  shared %u used, %u free' (0x200000 - it, it): bytes left"),
+    "LINK_REBOOTS": dict(value=0x24000558,
+                         evidence="M: literal count 1 / 1 (2 readers): 0x08056A92..0x08056BCC is 1.6.8 0x080550B2.. "
+                                  "instruction for instruction ('Controller is in its bootloader; rebooting it' increments it, "
+                                  "'... still in its bootloader after %d reboots; leaving it.' when it is 2 (prints 2), then 3), CTRL_LINK 0x2401F510 in the same code"),
+    # ---- irq30 profile counters (main_prof: compiled in core, called only by the irq30 stub, off in P0) ----
+    "M4_WD_COUNTERS": dict(value=0x3000FC24,
+                           evidence="M: literal count 26 / 26 (1.6.8: 23; new kick sites incl. BitmapFile::SaveToFile "
+                                    "0x0816C7E8); M4_WD_SUPERVISOR 0x0810A1EC loads it for the check 0x0810A190, = 1.6.8 "
+                                    "0x081085C8 but for bl targets: +0xC enable byte, +8 tick++, PcmThread [+0] > 0x1869 (6249), "
+                                    "Main [+4] > 0xD04 (3332) time out (main_prof's /6249 and /3333)"),
 }
 
 # ======== P0 new names (D6): not in stock_168 (1.6.x never builds the stack move); gen_table.py adds them as status "new".

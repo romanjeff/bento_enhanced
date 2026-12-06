@@ -53,12 +53,16 @@ needs step since P0: its registry keys are step's). `--stock` finds `~/bento/sto
 - `test_layout.py` (static, ~2 s, any build): where the build writes flash (inside the image, below the base's ceiling,
   not the disk-mode image, stock's zero gap only in our windows, stock's bytes only at addresses the table names; on
   1.7.1 the twelve stack-move literals exactly), every site branch lands in our code and is executable for the M7 (MPU),
-  and build.py's P0 guards refuse planted changes (flash guard, append window, boot check, stack move).
+  and build.py's P0 guards refuse planted changes (flash guard, append window, boot check, stack move, the C's stack
+  bounds). On 1.7.1 also the RAM entries stock never holds as a literal (LOAD_RING, PANEL_*, AUDIO_DMA_EVENTS: the
+  table's CHECKS cannot tell a wrong one) derived from stock's code at typed witnesses, poly AT's reach to the
+  trampolines, and every base's ceiling below 0x081DFE98.
 - test_slice `StackHeapShift`: the image's own reset handler, heap (malloc until it fails, free's bounds, a half-moved
   heap as the negative control), audio-loop canary, main's sentinel and stock's boot check (and a failing SP literal)
   in the emulator, against the moved bounds; the clean-start stub's stores (`strd`, whole 8-byte words, on 1.7.1).
 - `python tools/test_build_identity.py [--stock-dir ~/bento]`: builds the working tree for each image in
-  `tools/build_identity.json` (1.6.8 default = release 4.47, 1.6.8 drums, 1.6.1) in a temporary folder and compares the
+  `tools/build_identity.json` (1.6.8 default = release 4.47, 1.6.8 drums, 1.6.1, and the `BE_DISABLE=poly_cap` bisect
+  images of both) in a temporary folder and compares the
   sha256 (~40 s, all at once). Run it after any change to build.py, the bases or the shared C; a byte-identical image
   needs no firmware suite run on that image (below). Re-pin a hash only deliberately, with the commit and the reason.
 

@@ -12,6 +12,7 @@
  *   h_consume(queue, idx, lr)  FUN_080655a0  queue read (consumer identity)
  */
 #include "diag_shared.h"
+M7_BOUNDS_WITNESS                                  /* P0: moved bases only (diag_shared.h) */
 
 #define EV_PRESS S_EV_PAD_PRESS        /* engine input: pad press / release / pressure */
 #define EV_RELEASE S_EV_PAD_RELEASE

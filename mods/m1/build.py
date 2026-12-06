@@ -92,7 +92,11 @@ BASE_SETTINGS = {
     # layout: the packed append run in flash bank 2 from APPEND_FROM (layout_packed); bank1: the trampolines and the
     # clean-start stub stay in stock's M7 zero gap (the stub runs before stock's MPU setup; poly_at's bcond_w reaches 1 MB).
     # m4_flags: -mstrict-align (the M4 MPU maps our AXI slice Device); BE_REC_WORD_LOG is 1.6.8's (its producer is in m4_step).
-    "stock_171": dict(version="5.00", proven_max=0x19FE98, m4_flags=("-mstrict-align",),
+    # BE_REGION_UNTAKEN (m4_diag.c counters): no poly cap on this base, nothing takes or zeroes the Region, so the M4 never
+    # reads it (a per-base switch: keyed on BE_NO_POLY_CAP it changed 1.6.1's BE_DISABLE=poly_cap bisect images).
+    # BE_ALLOC_ATOMIC (m4_diag.c init): the black box's two bump allocations run with interrupts masked (1.7.1's plugin
+    # manager also allocates from that unlocked allocator around boot; test_layout AllocAtomic).
+    "stock_171": dict(version="5.00", proven_max=0x19FE98, m4_flags=("-mstrict-align", "-DBE_REGION_UNTAKEN", "-DBE_ALLOC_ATOMIC"),
                       m7_flags=("-DBE_NOTES_ABOVE_127", "-DBE_PLAY_COUNT_WRAP"),
                       groups=("trace", "bbox"),
                       default_off=("stall", "irq30", "poly_cap", "retrig", "cond_engine", "nmod", "inta_curve",
@@ -490,6 +494,11 @@ def source_refs(base, src, disabled, flags=()):
     return set(re.findall(r"__S_REF_([A-Za-z0-9_]+)", out))
 
 
+def stack_move_flags(module):
+    """P0: -DBE_M7_STACK_MOVED on a base whose build moves the M7 stack (diag_shared.h: the moved bounds, or #error)."""
+    return ("-DBE_M7_STACK_MOVED",) if BASE_SETTINGS[module].get("m7_stack_move") else ()
+
+
 def plan(base, disabled):
     """(included groups, omitted groups, refusals, needs): which groups this build builds on this
     base. A group needs its GROUP_NAMES and every entry the sources it needs use. A group that
@@ -499,9 +508,10 @@ def plan(base, disabled):
         raise SystemExit(f"build.py has no BASE_SETTINGS for {base.module} (version line, M4 flags, groups)")
     verified = BASE_SETTINGS[base.module]["groups"]
     m7_flags = BASE_SETTINGS[base.module]["m7_flags"]                 # the defines the M7 code is compiled with
-    refs = {src: source_refs(base, src, disabled, m7_flags if src.startswith("m7_") else ()) for src, _, _ in SOURCES}
+    moved = stack_move_flags(base.module)                             # diag_shared.h: selects (and requires) the moved bounds
+    refs = {src: source_refs(base, src, disabled, (m7_flags if src.startswith("m7_") else ()) + moved) for src, _, _ in SOURCES}
     # a source shared with an OMIT_DEFINES group (m4_step.c: step + mx): what it uses without that group's code
-    lean = {src: source_refs(base, src, disabled, tuple(omit_flags(gs)))
+    lean = {src: source_refs(base, src, disabled, tuple(omit_flags(gs)) + moved)
             for src, _, gs in SOURCES if any(g in OMIT_DEFINES for g in gs)}
     def needs(g):
         n = set(GROUP_NAMES[g]) | (set(BASE_SETTINGS[base.module].get("core_names", ())) if g == "core" else set())
@@ -802,7 +812,7 @@ def compile_elf(srcs, cpu, ld, out, origin, limit, extra=()):
            "-ffunction-sections", "-fdata-sections", "-Wall", "-Werror",
            "-Wl,--gc-sections", "-include", str(syms_h), f"-I{out.parent}", f"-Wl,--script={ld}", "-Wl,--entry=0",
            *(SETTINGS["m4_flags"] if cpu == "cortex_m4" else SETTINGS["m7_flags"]),
-           *(("-DBE_M7_STACK_MOVED",) if SETTINGS.get("m7_stack_move") else ()),   # diag_shared.h: moved bounds or #error
+           *stack_move_flags(S.module),                                    # diag_shared.h: moved bounds or #error
            *[f"-DBE_NO_{g.upper()}" for g in sorted(DISABLED)], *omit_flags(OMITTED),
            *extra, *map(str, srcs), "-o", str(out)]
     subprocess.run(cmd, check=True)
@@ -1323,8 +1333,10 @@ def m7_stack_move(img, patch):
 
 def check_stack_moved(img, S):
     """P0: after the build, the twelve words hold the new values (in stock's bytes only they: our own code may hold them too),
-    and neither old value is left anywhere in the image (also not in our code: C that still used stock's stack bounds would
-    show here), so the move is all or none even if a later patch touched one of them."""
+    and neither old value is left anywhere in the image as a literal word, so the move is all or none even if a later patch
+    touched one of them. Our C's code is invisible to it: the compiler builds a bound with movw/movt (or as a difference
+    against a movw size), so a stale bound in C never shows as a word (P0 test review, mutants E1/E3). It sees the C's
+    bounds only through the be_m7_bounds words, which check_c_stack_bounds checks first (and any value, not only stock's)."""
     sp_lits, he_lits = m7_stack_lits(S)
     words = struct.unpack_from(f"<{len(img) // 4}I", img)
     def ours(a): return any(lo <= a < hi for lo, hi in GUARD_WINDOWS)          # our blocks inside stock's zero gap
@@ -1337,6 +1349,38 @@ def check_stack_moved(img, S):
                          f"the twelve literals: new top at {[hex(a) for a in at(S.OUR_M7_STACK_TOP, stock)]}, new end at "
                          f"{[hex(a) for a in at(S.OUR_M7_HEAP_END, stock)]}, old top at {[hex(a) for a in at(S.M7_STACK_TOP)]}, "
                          f"old end at {[hex(a) for a in at(S.M7_HEAP_END)]}")
+
+
+def elf_object(e, name):
+    """(address, size) of the data symbol (STT_OBJECT) `name` in ELF e, or None."""
+    shoff = struct.unpack_from("<I", e, 32)[0]
+    shentsize, shnum = struct.unpack_from("<HH", e, 46)
+    secs = [struct.unpack_from("<10I", e, shoff + i * shentsize) for i in range(shnum)]
+    for s in secs:
+        if s[1] != 2:  # SHT_SYMTAB
+            continue
+        strtab = secs[s[6]]
+        names = e[strtab[4]:strtab[4] + strtab[5]]
+        for j in range(0, s[5], s[9]):
+            nm, val, size, info, _, _ = struct.unpack_from("<IIIBBH", e, s[4] + j)
+            if info & 15 == 1 and names[nm:].split(b"\0")[0].decode() == name:
+                return val, size
+    return None
+
+
+def check_c_stack_bounds(img, S, elfs):
+    """P0 review: the M7 stack bounds our C was compiled with (diag_shared.h M7_STACK_BOTTOM / M7_STACK_TOP, kept in each ELF
+    as be_m7_bounds) are the moved pair, read from the image at the symbol's address. elfs: (label, ELF bytes)."""
+    want = struct.pack("<II", S.OUR_M7_HEAP_END, S.OUR_M7_STACK_TOP)
+    for label, e in elfs:
+        sym = elf_object(e, "be_m7_bounds")
+        if sym is None or sym[1] != 8:
+            raise SystemExit(f"M7 stack move ({S.label}, P0): {label} has no 8-byte be_m7_bounds (diag_shared.h M7_BOUNDS_WITNESS)")
+        got = bytes(img[sym[0] - BASE:sym[0] - BASE + 8])
+        if got != want:
+            lo, hi = struct.unpack("<II", got) if len(got) == 8 else (0, 0)
+            raise SystemExit(f"M7 stack move ({S.label}, P0): {label}'s C uses M7 stack bounds {lo:#x}..{hi:#x}, not the moved "
+                             f"{S.OUR_M7_HEAP_END:#x}..{S.OUR_M7_STACK_TOP:#x} (diag_shared.h M7_STACK_BOTTOM / M7_STACK_TOP)")
 
 
 def check_sites(img, S):
@@ -1757,6 +1801,7 @@ def build(base_img, out):
 
     # --- invariants
     if SETTINGS.get("m7_stack_move"):
+        check_c_stack_bounds(img, S, (("m7.elf", m7_elf), ("m4.elf", m4_elf)))   # first: it names the C as the cause
         check_stack_moved(img, S)
     if len(img) > proven_max(S.module) or BASE + len(img) > FORBIDDEN_FROM:
         raise SystemExit(f"image of {len(img):#x} bytes exceeds the size proven on the device ({proven_max(S.module):#x})")

@@ -20,7 +20,7 @@ Runs on any build (1.6.1 and 1.6.8). Uses test_diag.py's emulator and FatFS rig.
 """
 import struct, sys, unittest
 from pathlib import Path
-from unicorn import Uc, UC_ARCH_ARM, UC_MODE_THUMB, UC_MODE_MCLASS, UC_HOOK_MEM_READ, UC_HOOK_MEM_WRITE, UC_MEM_WRITE
+from unicorn import Uc, UC_ARCH_ARM, UC_MODE_THUMB, UC_MODE_MCLASS, UC_HOOK_CODE, UC_HOOK_MEM_READ, UC_HOOK_MEM_WRITE, UC_MEM_WRITE
 from unicorn.arm_const import *
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_diag as D            # parses the same argv: <stock image> <build dir>
@@ -38,10 +38,11 @@ SLICE_ALIGN = {"stock_161": 0x1000, "stock_168": 0x1000, "stock_171": 0x80}[S.mo
 STUB = (LAYOUT["CTRL_STARTUP"], LAYOUT["CTRL_STARTUP_LIMIT"])            # the clean-start stub (its own writes are checked apart)
 PLANT = D.BaseFirmwareChecks.PLANT
 
-def stock_boot(img, vec, limit=30_000_000, keep=False):
+def stock_boot(img, vec, limit=30_000_000, keep=False, at=()):
     """Run one core's stock reset handler (vector table at vec) up to its call of main, with every
     peripheral read as zero RAM. Returns (pc reached, the call's address, [(pc, addr, size)] of the
-    RAM writes, lowest SP); keep: also the emulator, stopped there (P0: StackHeapShift goes on from it)."""
+    RAM writes, lowest SP); keep: also the emulator, stopped there (P0: StackHeapShift goes on from it).
+    at: (address, fn(uc)) pairs, each fn called whenever execution reaches its address."""
     u = Uc(UC_ARCH_ARM, UC_MODE_THUMB | UC_MODE_MCLASS)
     u.ctl_set_cpu_model(UC_CPU_ARM_CORTEX_M7)
     u.mem_map(0x08000000, 0x200000); u.mem_write(BASE, img)
@@ -60,6 +61,8 @@ def stock_boot(img, vec, limit=30_000_000, keep=False):
         s = uc.reg_read(UC_ARM_REG_SP)
         if 0x1000 < s < low[0]: low[0] = s
     u.hook_add(UC_HOOK_MEM_WRITE, hw)
+    for a, fn in at:
+        u.hook_add(UC_HOOK_CODE, lambda uc, _a, _n, _d, fn=fn: fn(uc), begin=a, end=a)
     u.reg_write(UC_ARM_REG_SP, sp)
     u.emu_start(reset | 1, reset + k, count=limit)
     if keep:
@@ -244,8 +247,8 @@ class Alignment(unittest.TestCase):
 
     def test_m4_code_is_built_strict_align_on_1_6_8(self):
         # S4+S5: 1.6.8 also compiles the recorded-word black-box log (-DBE_REC_WORD_LOG, m4_step.c / m4_diag.c); P0: 1.7.1
-        # without it (its producer is in m4_step, not ported)
-        flags = {"stock_161": [], "stock_168": ["-mstrict-align", "-DBE_REC_WORD_LOG"], "stock_171": ["-mstrict-align"]}[S.module]
+        # without it (its producer is in m4_step, not ported), with BE_REGION_UNTAKEN (no poly cap: the M4 reads no Region)
+        flags = {"stock_161": [], "stock_168": ["-mstrict-align", "-DBE_REC_WORD_LOG"], "stock_171": ["-mstrict-align", "-DBE_REGION_UNTAKEN", "-DBE_ALLOC_ATOMIC"]}[S.module]
         sys.path.insert(0, str(Path(__file__).resolve().parent))
         import build
         self.assertEqual(list(build.BASE_SETTINGS[S.module]["m4_flags"]), flags)
@@ -470,6 +473,10 @@ class StackHeapShift(unittest.TestCase):
         zeroed = sorted(a + k for w in loop.values() for a, n in w for k in range(n))
         want = sorted(a for lo, hi in ranges for a in range(lo, hi))
         self.assertEqual(zeroed, want, "the loop zeroes each byte of the clean ranges exactly once")
+        # P0 test review (an oracle apart from clean_ranges): the loop stays at or above the image's stack top, so the stub's
+        # own push frame just below it (this boot runs on the real MSP) is never zeroed
+        self.assertGreaterEqual(min(zeroed), M7_SP, "the clean ranges start at or above the M7 stack top")
+        self.assertEqual([hex(a) for a in zeroed if M7_SP - 0x40 <= a < M7_SP], [], "a loop store in the push frame")
         hold = (LAYOUT["CTRL_STATE"], LAYOUT["CTRL_STATE"] + 32) if "hold" not in OMITTED and "hold" not in D.OFF else (0, 0)
         other = [hex(a) for p, w in per_pc.items() if p not in loop for a, n in w
                  if not (M7_SP - 0x40 <= a < M7_SP or hold[0] <= a < hold[1])]
@@ -485,6 +492,36 @@ class StackHeapShift(unittest.TestCase):
                 self.assertTrue(all(x[0] % 8 == 0 and y[0] == x[0] + 4 for x, y in pairs), "whole 8-byte words")
         if strd_expected:
             self.assertTrue(all(lo % 8 == 0 and hi % 8 == 0 for lo, hi in ranges))
+
+    def test_stub_keeps_the_registers_on_the_real_stack(self):
+        """P0 test review: the reset handler with the image's own MSP (test_clean_start runs the stub on the harness SP).
+        Planted values in r0-r12 and lr on the stub's entry: back at stock (the site + 4) r2-r12, lr and sp are as they were,
+        r0 / r1 as the stock instructions it replays load them. A clean range over the stub's push frame pops zeros here."""
+        regs = [UC_ARM_REG_R0 + i for i in range(13)] + [UC_ARM_REG_LR, UC_ARM_REG_SP]
+        planted = [0xA5A50000 + i for i in range(13)] + [0xA5A500EE]
+        seen = {}
+        def entry(uc):
+            if "entry" not in seen:
+                for r, v in zip(regs, planted):
+                    uc.reg_write(r, v)
+                seen["entry"] = planted + [uc.reg_read(UC_ARM_REG_SP)]
+        def back(uc):
+            if "entry" in seen and "back" not in seen:
+                seen["back"] = [uc.reg_read(r) for r in regs]
+                uc.emu_stop()
+        site = S.CTRL_STARTUP_SITE
+        stock_boot(DIAG, BASE, at=((STUB[0], entry), (site + 4, back)))
+        self.assertIn("back", seen, "the stub returned to stock at the site + 4")
+        want = list(seen["entry"])
+        from capstone import Cs, CS_ARCH_ARM, CS_MODE_THUMB as CT, CS_MODE_MCLASS
+        md = Cs(CS_ARCH_ARM, CT | CS_MODE_MCLASS); md.detail = True
+        for ins in md.disasm(CH10[site - BASE:site - BASE + 4], site):   # the stock instructions the stub replays
+            self.assertEqual(ins.mnemonic, "ldr", "the replay is two literal loads (P0 bbox review)")
+            rd, mem = ins.reg_name(ins.operands[0].reg), ins.operands[1].mem
+            self.assertTrue(rd in ("r0", "r1") and ins.reg_name(mem.base) == "pc", ins.op_str)
+            want[int(rd[1:])] = struct.unpack_from("<I", CH10, ((ins.address + 4) & ~3) + mem.disp - BASE)[0]
+        names = [f"r{i}" for i in range(13)] + ["lr", "sp"]
+        self.assertEqual({n: hex(v) for n, v in zip(names, seen["back"])}, {n: hex(v) for n, v in zip(names, want)})
 
     # ---- the heap, the canary, the sentinel and the boot check on the moved bounds (their code: facts.py NEW, 1.7.1)
     def malloc(self, n):
