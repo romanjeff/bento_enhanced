@@ -1,0 +1,1767 @@
+{
+"0x2": [
+"0x2",
+"Level",
+"token"
+],
+"0x3": [
+"0x3",
+"Pitch",
+"token"
+],
+"0x4": [
+"0x4",
+"Pan",
+"token"
+],
+"0x5": [
+"0x5",
+"LaunchMode",
+"sig"
+],
+"0x6": [
+"0x6",
+"LaunchMode",
+"sig"
+],
+"0x7": [
+"0x7",
+"Loop Mode",
+"token"
+],
+"0x8": [
+"0x8",
+"Loop Mode",
+"token"
+],
+"0x9": [
+"0x9",
+"MIDI In Port",
+"token"
+],
+"0xa": [
+"0xa",
+"MIDI In Chan",
+"token"
+],
+"0xb": [
+"0xb",
+"CC 1 Port",
+"token"
+],
+"0xc": [
+"0xc",
+"CC 1 Chan",
+"token"
+],
+"0xd": [
+"0xd",
+"CC 2 Port",
+"token"
+],
+"0xe": [
+"0xe",
+"CC 2 Chan",
+"token"
+],
+"0xf": [
+"0xf",
+"MIDIOutPrt",
+"token"
+],
+"0x10": [
+"0x10",
+"MIDI OutCh",
+"token"
+],
+"0x13": [
+"0x13",
+"ProjMidiInPrt",
+"token"
+],
+"0x14": [
+"0x14",
+"ProjMidiInCh",
+"token"
+],
+"0x15": [
+"0x15",
+"Pad Rec",
+"token"
+],
+"0x16": [
+"0x16",
+"Metronome:",
+"token"
+],
+"0x17": [
+"0x17",
+"Met Output:",
+"token"
+],
+"0x18": [
+"0x18",
+"Met Gain:",
+"token"
+],
+"0x1b": [
+"0x1b",
+"Count In:",
+"token"
+],
+"0x1c": [
+"0x1c",
+"Reverse",
+"token"
+],
+"0x1d": [
+"0x1d",
+"Pad Mode",
+"token"
+],
+"0x1e": [
+"0x1e",
+"Attack",
+"token"
+],
+"0x1f": [
+"0x1f",
+"Decay",
+"token"
+],
+"0x20": [
+"0x20",
+"Sustain",
+"token"
+],
+"0x21": [
+"0x21",
+"Release",
+"token"
+],
+"0x22": [
+"0x22",
+"Start",
+"token"
+],
+"0x23": [
+"0x23",
+"Length",
+"token"
+],
+"0x24": [
+"0x24",
+"Loop Start",
+"token"
+],
+"0x25": [
+"0x25",
+"Loop End",
+"token"
+],
+"0x26": [
+"0x26",
+"StreamLength",
+"sig"
+],
+"0x27": [
+"0x27",
+"Quant Size",
+"token"
+],
+"0x28": [
+"0x28",
+"Sync",
+"token"
+],
+"0x29": [
+"0x29",
+"Act Slice",
+"token"
+],
+"0x2b": [
+"0x2b",
+"Pad Start",
+"token"
+],
+"0x2d": [
+"0x2d",
+"Output",
+"token"
+],
+"0x2e": [
+"0x2e",
+"Poly Mode",
+"token"
+],
+"0x2f": [
+"0x2f",
+"Poly Mode",
+"token"
+],
+"0x30": [
+"0x30",
+"Slice Seq",
+"token"
+],
+"0x31": [
+"0x31",
+"Choke Grp",
+"token"
+],
+"0x32": [
+"0x32",
+"Filter",
+"token"
+],
+"0x33": [
+"0x33",
+"Resonance",
+"token"
+],
+"0x34": [
+"0x34",
+"Root Note",
+"token"
+],
+"0x35": [
+"0x35",
+"Beat Count",
+"token"
+],
+"0x36": [
+"0x36",
+"Delay Send",
+"token"
+],
+"0x37": [
+"0x37",
+"ReverbSend",
+"token"
+],
+"0x38": [
+"0x38",
+"FX3 Send",
+"token"
+],
+"0x39": [
+"0x39",
+"FX4 Send",
+"token"
+],
+"0x3a": [
+"0x3a",
+"MultiSam",
+"token"
+],
+"0x3b": [
+"0x3b",
+"Interp",
+"token"
+],
+"0x3c": [
+"0x3c",
+"Play Thru",
+"token"
+],
+"0x3d": [
+"0x3d",
+"Quant Size",
+"token"
+],
+"0x3e": [
+"0x3e",
+"Sync",
+"token"
+],
+"0x3f": [
+"0x3f",
+"Play Mode",
+"token"
+],
+"0x40": [
+"0x40",
+"Grain Size",
+"token"
+],
+"0x41": [
+"0x41",
+"Density",
+"token"
+],
+"0x42": [
+"0x42",
+"Jitter",
+"token"
+],
+"0x43": [
+"0x43",
+"Window",
+"token"
+],
+"0x44": [
+"0x44",
+"Detune",
+"token"
+],
+"0x45": [
+"0x45",
+"Beat Sync",
+"token"
+],
+"0x46": [
+"0x46",
+"Sync Rate",
+"token"
+],
+"0x47": [
+"0x47",
+"Speed",
+"token"
+],
+"0x48": [
+"0x48",
+"Pad Note",
+"token"
+],
+"0x49": [
+"0x49",
+"Loop Fade",
+"token"
+],
+"0x4a": [
+"0x4a",
+"LFO Shape",
+"token"
+],
+"0x4b": [
+"0x4b",
+"LFO Rate",
+"token"
+],
+"0x4c": [
+"0x4c",
+"LFO Depth",
+"token"
+],
+"0x4d": [
+"0x4d",
+"Restart",
+"token"
+],
+"0x4e": [
+"0x4e",
+"Beat Sync",
+"token"
+],
+"0x4f": [
+"0x4f",
+"LFO Rate",
+"token"
+],
+"0x50": [
+"0x50",
+"Grain Size",
+"token"
+],
+"0x51": [
+"0x51",
+"Scatter",
+"token"
+],
+"0x52": [
+"0x52",
+"Pan Random",
+"token"
+],
+"0x53": [
+"0x53",
+"Density",
+"token"
+],
+"0x54": [
+"0x54",
+"Slice Mode",
+"token"
+],
+"0x55": [
+"0x55",
+"Legato",
+"token"
+],
+"0x56": [
+"0x56",
+"Window",
+"token"
+],
+"0x57": [
+"0x57",
+"Speed",
+"token"
+],
+"0x58": [
+"0x58",
+"Freeze",
+"token"
+],
+"0x59": [
+"0x59",
+"Length",
+"token"
+],
+"0x5a": [
+"0x5a",
+"Rec Quant",
+"token"
+],
+"0x5b": [
+"0x5b",
+"Rec Input",
+"token"
+],
+"0x5c": [
+"0x5c",
+"Rec Thresh",
+"token"
+],
+"0x5d": [
+"0x5d",
+"Threshold",
+"token"
+],
+"0x5e": [
+"0x5e",
+"Mon Output",
+"token"
+],
+"0x5f": [
+"0x5f",
+"Velocity",
+"token"
+],
+"0x60": [
+"0x60",
+"Step Len",
+"token"
+],
+"0x61": [
+"0x61",
+"Snap Mode",
+"token"
+],
+"0x62": [
+"0x62",
+"Step Count",
+"token"
+],
+"0x64": [
+"0x64",
+"PlayMode",
+"token"
+],
+"0x67": [
+"0x67",
+"MIDI Type",
+"token"
+],
+"0x68": [
+"0x68",
+"Quant Size:",
+"token"
+],
+"0x69": [
+"0x69",
+"Play Count",
+"token"
+],
+"0x6a": [
+"0x6a",
+"Song Mode",
+"token"
+],
+"0x6b": [
+"0x6b",
+"Quant Size:",
+"token"
+],
+"0x6c": [
+"0x6c",
+"Scene Hold",
+"token"
+],
+"0x6d": [
+"0x6d",
+"Song Loop",
+"token"
+],
+"0x6e": [
+"0x6e",
+"Group Loops",
+"token"
+],
+"0x6f": [
+"0x6f",
+"Group Index",
+"token"
+],
+"0x70": [
+"0x70",
+"Custom Name",
+"token"
+],
+"0x72": [
+"0x72",
+"ClipLength",
+"token"
+],
+"0x73": [
+"0x73",
+"Disp Pos",
+"token"
+],
+"0x74": [
+"0x74",
+"Selected Cell Pos",
+"token"
+],
+"0x75": [
+"0x75",
+"Selected Scene Pos",
+"token"
+],
+"0x76": [
+"0x76",
+"Track Index",
+"token"
+],
+"0x77": [
+"0x77",
+"Seq Index",
+"token"
+],
+"0x7a": [
+"0x7a",
+"Low Note",
+"token"
+],
+"0x7b": [
+"0x7b",
+"High Note",
+"token"
+],
+"0x7c": [
+"0x7c",
+"Vel Root:",
+"token"
+],
+"0x7d": [
+"0x7d",
+"Low Vel:",
+"token"
+],
+"0x7e": [
+"0x7e",
+"High Vel:",
+"token"
+],
+"0x81": [
+"0x81",
+"Filename",
+"token"
+],
+"0x82": [
+"0x82",
+"Cell Name",
+"token"
+],
+"0x83": [
+"0x83",
+"Brightness",
+"token"
+],
+"0x84": [
+"0x84",
+"Pad Bright",
+"token"
+],
+"0x8b": [
+"0x8b",
+"SD Mode:",
+"token"
+],
+"0x8c": [
+"0x8c",
+"BPM",
+"token"
+],
+"0x8d": [
+"0x8d",
+"Scale",
+"token"
+],
+"0x8e": [
+"0x8e",
+"Root Note",
+"token"
+],
+"0x8f": [
+"0x8f",
+"Swing",
+"token"
+],
+"0x9c": [
+"0x9c",
+"Compressor:",
+"token"
+],
+"0xa2": [
+"0xa2",
+"Pad Thresh",
+"token"
+],
+"0xa3": [
+"0xa3",
+"Sleep",
+"token"
+],
+"0xa4": [
+"0xa4",
+"Battery",
+"token"
+],
+"0xa9": [
+"0xa9",
+"Main",
+"token"
+],
+"0xc1": [
+"0xc1",
+"Trim Start",
+"sig"
+],
+"0xc2": [
+"0xc2",
+"Trim End",
+"sig"
+],
+"0xc3": [
+"0xc3",
+"Waveform",
+"token"
+],
+"0xc4": [
+"0xc4",
+"Level",
+"token"
+],
+"0xc5": [
+"0xc5",
+"Pulse Width",
+"token"
+],
+"0xc6": [
+"0xc6",
+"WTOscReset",
+"token"
+],
+"0xc7": [
+"0xc7",
+"Wavetable",
+"token"
+],
+"0xc9": [
+"0xc9",
+"Position",
+"token"
+],
+"0xca": [
+"0xca",
+"Poly Mode Used",
+"token"
+],
+"0xcb": [
+"0xcb",
+"Poly Mode",
+"token"
+],
+"0xce": [
+"0xce",
+"Cutoff",
+"token"
+],
+"0xcf": [
+"0xcf",
+"Cutoff",
+"token"
+],
+"0xd0": [
+"0xd0",
+"Type",
+"token"
+],
+"0xd1": [
+"0xd1",
+"Filter",
+"token"
+],
+"0xd2": [
+"0xd2",
+"Mode",
+"token"
+],
+"0xd3": [
+"0xd3",
+"Mode",
+"token"
+],
+"0xd4": [
+"0xd4",
+"Step Len",
+"token"
+],
+"0xd5": [
+"0xd5",
+"Steps",
+"token"
+],
+"0xd6": [
+"0xd6",
+"Key Trig",
+"token"
+],
+"0xd7": [
+"0xd7",
+"Quantize",
+"token"
+],
+"0xd8": [
+"0xd8",
+"Unison",
+"token"
+],
+"0xd9": [
+"0xd9",
+"Detune",
+"token"
+],
+"0xda": [
+"0xda",
+"Pan Spread",
+"token"
+],
+"0xdb": [
+"0xdb",
+"Voices",
+"token"
+],
+"0xde": [
+"0xde",
+"X Mod Snap",
+"token"
+],
+"0xdf": [
+"0xdf",
+"Y Mod Snap",
+"token"
+],
+"0xe1": [
+"0xe1",
+"MIDIBndRng",
+"token"
+],
+"0xe4": [
+"0xe4",
+"Input",
+"token"
+],
+"0xe5": [
+"0xe5",
+"Overdrive",
+"token"
+],
+"0xe6": [
+"0xe6",
+"Wet Amount",
+"token"
+],
+"0xe7": [
+null,
+"Feedback",
+"ambiguous ['0xe7', '0xf9', '0x160']"
+],
+"0xe8": [
+"0xe8",
+"Feedback",
+"sig"
+],
+"0xe9": [
+"0xe9",
+"Delay",
+"token"
+],
+"0xea": [
+"0xea",
+"Delay",
+"token"
+],
+"0xeb": [
+"0xeb",
+"Beat Sync",
+"token"
+],
+"0xec": [
+"0xec",
+"Ping Pong",
+"token"
+],
+"0xf1": [
+"0xf1",
+"Hold A",
+"token"
+],
+"0xf2": [
+"0xf2",
+"Hold B",
+"token"
+],
+"0xf3": [
+"0xf3",
+"Width",
+"token"
+],
+"0xf4": [
+"0xf4",
+"Wet/Dry:",
+"token"
+],
+"0xf5": [
+"0xf5",
+"Rpt Len",
+"token"
+],
+"0xf6": [
+"0xf6",
+"Gate Len",
+"token"
+],
+"0xf7": [
+"0xf7",
+"Duty Cyc",
+"token"
+],
+"0xf8": [
+"0xf8",
+"Delay",
+"token"
+],
+"0xf9": [
+"0xf9",
+"Feedback",
+"token"
+],
+"0xfa": [
+"0xfa",
+"HPF",
+"token"
+],
+"0xfb": [
+"0xfb",
+"Delay",
+"token"
+],
+"0xfc": [
+"0xfc",
+"LiveA FX",
+"token"
+],
+"0xfd": [
+"0xfd",
+"LiveB FX",
+"token"
+],
+"0xfe": [
+"0xfe",
+"Decay",
+"token"
+],
+"0xff": [
+"0xff",
+"Damping",
+"token"
+],
+"0x100": [
+"0x100",
+"Pre-Delay",
+"token"
+],
+"0x103": [
+"0x103",
+"Type",
+"token"
+],
+"0x105": [
+"0x105",
+"PrevTargID",
+"token"
+],
+"0x106": [
+"0x106",
+"PrevTargClr",
+"token"
+],
+"0x107": [
+"0x107",
+"PrevSampleLen",
+"token"
+],
+"0x108": [
+"0x108",
+"Gain:",
+"token"
+],
+"0x109": [
+"0x109",
+"Freq:",
+"token"
+],
+"0x10a": [
+"0x10a",
+"Q:",
+"token"
+],
+"0x10b": [
+"0x10b",
+"Enable:",
+"token"
+],
+"0x10c": [
+"0x10c",
+"Type:",
+"token"
+],
+"0x10d": [
+"0x10d",
+"Gain:",
+"token"
+],
+"0x10e": [
+"0x10e",
+"Freq:",
+"token"
+],
+"0x10f": [
+"0x10f",
+"Q:",
+"token"
+],
+"0x110": [
+"0x110",
+"Enable:",
+"token"
+],
+"0x111": [
+"0x111",
+"Type:",
+"token"
+],
+"0x112": [
+"0x112",
+"Gain:",
+"token"
+],
+"0x113": [
+"0x113",
+"Freq:",
+"token"
+],
+"0x114": [
+"0x114",
+"Q:",
+"token"
+],
+"0x115": [
+"0x115",
+"Enable:",
+"token"
+],
+"0x116": [
+"0x116",
+"Type:",
+"token"
+],
+"0x117": [
+"0x117",
+"Gain:",
+"token"
+],
+"0x118": [
+"0x118",
+"Freq:",
+"token"
+],
+"0x119": [
+"0x119",
+"Q:",
+"token"
+],
+"0x11a": [
+"0x11a",
+"Enable:",
+"token"
+],
+"0x11b": [
+"0x11b",
+"Type:",
+"token"
+],
+"0x11d": [
+"0x11d",
+"Bypass",
+"token"
+],
+"0x11e": [
+"0x11e",
+"Band",
+"token"
+],
+"0x11f": [
+"0x11f",
+"Bypass",
+"token"
+],
+"0x120": [
+"0x120",
+"Bypass",
+"token"
+],
+"0x121": [
+"0x121",
+"Bypass",
+"token"
+],
+"0x122": [
+"0x122",
+"Bypass",
+"token"
+],
+"0x123": [
+"0x123",
+"  Attack:",
+"token"
+],
+"0x124": [
+"0x124",
+"  Release:",
+"token"
+],
+"0x125": [
+"0x125",
+"  Thresh:",
+"token"
+],
+"0x126": [
+"0x126",
+"  Ratio:",
+"token"
+],
+"0x127": [
+"0x127",
+"  AutoMkup:",
+"token"
+],
+"0x12e": [
+"0x12e",
+"  Gain:",
+"token"
+],
+"0x12f": [
+"0x12f",
+"  Bypass:",
+"token"
+],
+"0x130": [
+"0x130",
+"Peak Limit:",
+"token"
+],
+"0x133": [
+"0x133",
+"Selected Cell Pos",
+"token"
+],
+"0x134": [
+"0x134",
+"Level",
+"token"
+],
+"0x135": [
+"0x135",
+"Out 1",
+"token"
+],
+"0x136": [
+"0x136",
+"Out 2",
+"token"
+],
+"0x137": [
+"0x137",
+"Out 3",
+"token"
+],
+"0x138": [
+"0x138",
+"Phones",
+"token"
+],
+"0x139": [
+"0x139",
+"Input Gain",
+"token"
+],
+"0x13a": [
+"0x13a",
+"LED Brightness",
+"token"
+],
+"0x13b": [
+"0x13b",
+"Mute",
+"token"
+],
+"0x13c": [
+"0x13c",
+"Solo",
+"token"
+],
+"0x13d": [
+"0x13d",
+"Pan",
+"token"
+],
+"0x13e": [
+"0x13e",
+"Delay Send",
+"token"
+],
+"0x13f": [
+"0x13f",
+"Reverb Send",
+"token"
+],
+"0x141": [
+"0x141",
+"Input",
+"token"
+],
+"0x143": [
+"0x143",
+"Gain",
+"token"
+],
+"0x144": [
+"0x144",
+"Jitter",
+"token"
+],
+"0x145": [
+"0x145",
+"Beat Sync",
+"token"
+],
+"0x146": [
+"0x146",
+"Rate",
+"token"
+],
+"0x147": [
+"0x147",
+"Pattern",
+"token"
+],
+"0x149": [
+"0x149",
+"Play Mode",
+"token"
+],
+"0x14a": [
+"0x14a",
+"Play Pos",
+"token"
+],
+"0x14b": [
+"0x14b",
+"Live Pos",
+"token"
+],
+"0x14c": [
+"0x14c",
+"Detune",
+"token"
+],
+"0x14d": [
+"0x14d",
+"Presrv Atk",
+"token"
+],
+"0x14e": [
+"0x14e",
+"Live Input",
+"token"
+],
+"0x14f": [
+"0x14f",
+"Gr Shape",
+"token"
+],
+"0x150": [
+"0x150",
+"Start Pos",
+"token"
+],
+"0x151": [
+"0x151",
+"Poly Mode",
+"token"
+],
+"0x152": [
+"0x152",
+"CPU",
+"token"
+],
+"0x153": [
+"0x153",
+"Comb Amount",
+"token"
+],
+"0x154": [
+"0x154",
+"Comb Time",
+"token"
+],
+"0x155": [
+"0x155",
+"Comb FB",
+"token"
+],
+"0x156": [
+"0x156",
+"Comb LFO",
+"token"
+],
+"0x157": [
+"0x157",
+"Comb LFO Rt",
+"token"
+],
+"0x158": [
+"0x158",
+"Distortion",
+"token"
+],
+"0x159": [
+"0x159",
+"Dist Type",
+"token"
+],
+"0x15a": [
+"0x15a",
+"Pre Freq",
+"token"
+],
+"0x15b": [
+"0x15b",
+"Post Freq",
+"token"
+],
+"0x15c": [
+"0x15c",
+"Flng Depth",
+"token"
+],
+"0x15d": [
+"0x15d",
+"Flng Rate",
+"token"
+],
+"0x15e": [
+"0x15e",
+"Flng Fdbk",
+"token"
+],
+"0x15f": [
+"0x15f",
+"Phase",
+"token"
+],
+"0x160": [
+"0x160",
+"Feedback",
+"token"
+],
+"0x161": [
+"0x161",
+"Bit Depth",
+"token"
+],
+"0x162": [
+"0x162",
+"Rate Reduc",
+"token"
+],
+"0x163": [
+"0x163",
+"Dist Depth",
+"token"
+],
+"0x164": [
+"0x164",
+"Phase Amt",
+"token"
+],
+"0x165": [
+"0x165",
+"Phse Fdbk",
+"token"
+],
+"0x166": [
+"0x166",
+"Phase Rate",
+"token"
+],
+"0x167": [
+"0x167",
+"Chrs Depth",
+"token"
+],
+"0x168": [
+"0x168",
+"Chrs Rate",
+"token"
+],
+"0x169": [
+"0x169",
+"Chrs Rate",
+"token"
+],
+"0x16a": [
+"0x16a",
+"Page",
+"sig"
+],
+"0x16b": [
+"0x16b",
+"Line",
+"sig"
+],
+"0x16c": [
+"0x16c",
+"Prev Vol",
+"token"
+],
+"0x16d": [
+"0x16d",
+"Step",
+"sig"
+],
+"0x16e": [
+"0x16e",
+"Amount",
+"sig"
+],
+"0x16f": [
+"0x16f",
+"Source 1",
+"sig"
+],
+"0x170": [
+"0x170",
+"Amount 1",
+"sig"
+],
+"0x171": [
+"0x171",
+"Source 2",
+"sig"
+],
+"0x172": [
+"0x172",
+"Amount 2",
+"sig"
+],
+"0x173": [
+"0x173",
+"Source 3",
+"sig"
+],
+"0x174": [
+"0x174",
+"Amount 3",
+"sig"
+],
+"0x176": [
+"0x176",
+"Pad Row Offset",
+"token"
+],
+"0x177": [
+"0x177",
+"Slice Pos",
+"sig"
+],
+"0x178": [
+"0x178",
+"Scroll",
+"sig"
+],
+"0x179": [
+"0x179",
+"Threshold",
+"token"
+],
+"0x17a": [
+"0x17a",
+"Slices",
+"token"
+],
+"0x17b": [
+"0x17b",
+"Sel Slice",
+"sig"
+],
+"0x17c": [
+"0x17c",
+"Event",
+"sig"
+],
+"0x17d": [
+"0x17d",
+"Start",
+"sig"
+],
+"0x17e": [
+"0x17e",
+"Length",
+"sig"
+],
+"0x17f": [
+"0x17f",
+"Start",
+"sig"
+],
+"0x180": [
+"0x180",
+"Length",
+"sig"
+],
+"0x181": [
+"0x181",
+"Velocity",
+"sig"
+],
+"0x182": [
+"0x182",
+"Prob",
+"token"
+],
+"0x183": [
+"0x183",
+"Note",
+"sig"
+],
+"0x184": [
+"0x184",
+"Pad",
+"sig"
+],
+"0x185": [
+"0x185",
+"Type",
+"token"
+],
+"0x186": [
+"0x186",
+"Sequencer Type",
+"token"
+],
+"0x187": [
+"0x187",
+"Selected Pad",
+"token"
+],
+"0x188": [
+"0x188",
+"Pad Frame Offset",
+"token"
+],
+"0x189": [
+"0x189",
+"Offset",
+"token"
+],
+"0x18a": [
+null,
+"Offset",
+"ambiguous ['0x189', '0x18a']"
+],
+"0x18c": [
+"0x18c",
+"Pre Delay",
+"token"
+],
+"0x19a": [
+"0x19a",
+"Freeze",
+"token"
+],
+"0x1a1": [
+"0x1a1",
+"Style:",
+"token"
+],
+"0x1a5": [
+"0x1a5",
+"Low Cutoff:",
+"token"
+],
+"0x1a6": [
+"0x1a6",
+"Hi Cutoff",
+"token"
+],
+"0x1a9": [
+"0x1a9",
+"Time",
+"token"
+],
+"0x1aa": [
+"0x1aa",
+"Level:",
+"token"
+],
+"0x1ac": [
+"0x1ac",
+"Shim Fbk",
+"token"
+],
+"0x1ad": [
+"0x1ad",
+"Shift",
+"token"
+],
+"0x1b6": [
+"0x1b6",
+"Reverb",
+"token"
+],
+"0x1b8": [
+"0x1b8",
+"RecToPlay:",
+"token"
+],
+"0x1b9": [
+"0x1b9",
+"Rec Active:",
+"token"
+],
+"0x1bb": [
+"0x1bb",
+"Rec Mon",
+"token"
+],
+"0x1bc": [
+"0x1bc",
+"Rec Gain",
+"token"
+],
+"0x1c5": [
+"0x1c5",
+"Note Len",
+"token"
+],
+"0x1c6": [
+"0x1c6",
+"Release:",
+"token"
+],
+"0x1c7": [
+"0x1c7",
+"MIDI OutCh",
+"token"
+],
+"0x1c9": [
+"0x1c9",
+"Start Note:",
+"token"
+],
+"0x1ca": [
+"0x1ca",
+"End Note:",
+"token"
+],
+"0x1cb": [
+"0x1cb",
+"Rec Every",
+"token"
+],
+"0x1cc": [
+"0x1cc",
+"Vel Layers:",
+"token"
+],
+"0x1cd": [
+"0x1cd",
+"Max Vel:",
+"token"
+],
+"0x1d2": [
+"0x1d2",
+"Year",
+"token"
+],
+"0x1d3": [
+"0x1d3",
+"Month",
+"token"
+],
+"0x1d4": [
+"0x1d4",
+"Day",
+"token"
+],
+"0x1d5": [
+"0x1d5",
+"Hour",
+"token"
+],
+"0x1d6": [
+"0x1d6",
+"Minute",
+"token"
+],
+"0x1d7": [
+"0x1d7",
+"LastDate",
+"token"
+],
+"0x1d8": [
+"0x1d8",
+"Selected Knob Mode",
+"token"
+],
+"0x1da": [
+"0x1da",
+"Slide",
+"token"
+],
+"0x1db": [
+"0x1db",
+"Lane",
+"sig"
+],
+"0x1dc": [
+"0x1dc",
+"Step",
+"sig"
+],
+"0x1dd": [
+null,
+"Amount",
+"ambiguous ['0x1dd', '0x1e2']"
+],
+"0x1de": [
+"0x1de",
+"Automation",
+"sig"
+],
+"0x1df": [
+"0x1df",
+"Mute",
+"token"
+],
+"0x1e0": [
+"0x1e0",
+"Pad",
+"sig"
+],
+"0x1e1": [
+"0x1e1",
+"Target",
+"sig"
+],
+"0x1e2": [
+null,
+"Amount",
+"ambiguous ['0x1dd', '0x1e2']"
+],
+"0x1e4": [
+"0x1e4",
+"Attack",
+"token"
+],
+"0x1e5": [
+"0x1e5",
+"Hold",
+"token"
+],
+"0x1e6": [
+"0x1e6",
+"Release",
+"token"
+],
+"0x1e7": [
+"0x1e7",
+"Depth",
+"token"
+],
+"0x1e8": [
+"0x1e8",
+"Trigger",
+"token"
+],
+"0x1e9": [
+"0x1e9",
+"Division",
+"token"
+],
+"0x1ea": [
+"0x1ea",
+"Source",
+"token"
+],
+"0x1eb": [
+"0x1eb",
+"Threshold",
+"token"
+],
+"0x1ec": [
+"0x1ec",
+"Note",
+"token"
+],
+"0x1ed": [
+"0x1ed",
+"Channel",
+"token"
+],
+"0x1ee": [
+"0x1ee",
+"Source",
+"token"
+],
+"0x1ef": [
+"0x1ef",
+"Bypass",
+"token"
+],
+"0x1f0": [
+"0x1f0",
+"Source Track",
+"token"
+],
+"0x1f1": [
+"0x1f1",
+"Source Pad",
+"token"
+]
+}

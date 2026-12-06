@@ -38,7 +38,7 @@ import hashlib, importlib, json
 from pathlib import Path
 from typing import NamedTuple, Optional
 
-TABLES = ("stock_161", "stock_168")
+TABLES = ("stock_161", "stock_168", "stock_171")
 KINDS = ("code", "data", "ram", "offset", "key", "event", "const", "ours")
 IMAGE_BASE = 0x08040000
 FP_BYTES = 16
