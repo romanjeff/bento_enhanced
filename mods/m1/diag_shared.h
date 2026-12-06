@@ -224,8 +224,16 @@ typedef struct {
     u32 heartbeat; /* bumped on every queue read: stops when the M7 stops */
     u32 r[2];
 } RingStat; /* 32 bytes */
+#if defined(BE_M7_STACK_MOVED) && !(defined(S_OUR_M7_STACK_TOP) && defined(S_OUR_M7_HEAP_END))
+#error "m7_stack_move base without reviewed OUR_M7_STACK_TOP / OUR_M7_HEAP_END: stock bounds would be silently wrong"
+#endif
+#ifdef S_OUR_M7_STACK_TOP                 /* P0 (1.7.1): build.py moves the M7 stack and the heap end down (m7_stack_move) */
+#define M7_STACK_TOP S_OUR_M7_STACK_TOP
+#define M7_STACK_BOTTOM S_OUR_M7_HEAP_END
+#else
 #define M7_STACK_TOP S_M7_STACK_TOP    /* initial M7 MSP */
 #define M7_STACK_BOTTOM S_M7_HEAP_END /* stock M7 stack bottom (heap end below it) */
+#endif
 #define RINGSTAT ((volatile RingStat *)SLICE(0x200u))
 #define MIDI_RING_SLOTS 16u
 _Static_assert(sizeof(Rec) == 48, "record size");

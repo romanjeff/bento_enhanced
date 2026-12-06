@@ -253,7 +253,7 @@ __attribute__((used, retain)) void h_ring(u32 obj, const u32 *ev) {
  * racing the allocator can give a wrong figure but not a fault. */
 #define G(a) (*(volatile u32 *)(a))
 #define HEAP_LO S_M7_HEAP_START
-#define HEAP_HI S_M7_HEAP_END
+#define HEAP_HI M7_STACK_BOTTOM                 /* the heap's end (P0: moved on 1.7.1, diag_shared.h) */
 #define HEAP_WALK_MAX 64u
 /* Stock's ring object through the alias stock's M7 writes it by (shareable, not cached). */
 #define LOADOBJ S_LOAD_RING

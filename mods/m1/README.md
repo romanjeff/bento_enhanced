@@ -133,7 +133,7 @@ Three checks keep a table honest, all run by every build:
 works out, per patch group, which entries it uses (`GROUP_NAMES` for what build.py itself reads,
 and every `S_` name each source it needs uses, found by preprocessing the source with every entry
 defined as a marker), and the base's `BASE_SETTINGS` say which groups a sprint has ported to it
-(1.6.1: all; 1.6.8: `trace`, `stall`, `irq30`, `bbox`, the black box). An enabled group that isn't
+(1.6.1: all; 1.6.8: `trace`, `stall`, `irq30`, `bbox`, the black box; 1.7.1 P0: `trace`, `bbox`). An enabled group that isn't
 ported or uses a `REVIEW` entry refuses the build and the message lists them, with the
 `BE_DISABLE` that builds the rest; a disabled one is left out of the image altogether (manifest
 `omitted`: not compiled, its trampolines and blocks not written, the image ends earlier). So a
@@ -331,6 +331,29 @@ Tool gotchas it guards against:
 
 The synth area (32 KB of SDRAM below the Region, `0xC5FF4000`) is described in `synth_shared.h` and in
 `docs/plan-synths-168.md` section 4.
+
+### On 1.7.1 (P0, 5.00: core + black box + trace)
+
+`build.py layout_packed()` (BASE_SETTINGS `layout`); the reasons are in `docs/plan-171-port.md` (P0). Stock 1.7.1 ends at
+`0x081C59B4`; its M7 zero gap starts at `0x080D82D4`. The image may grow to `0x19FE98` (image end `0x081DFE98`,
+bento-playground's proven size on the same hardware revision); `0x081E0000`+ stays forbidden.
+
+| Block | Range | Size | Use |
+|---|---|---|---|
+| M7 trampolines | `0x080D8400..0x080D8800` | 1 KB | bank 1 (reachable by poly AT's `bne.w`, +-1 MB); P0: the four trace trampolines (152 B) |
+| CTRL_STARTUP | `0x080D8800..0x080D8900` | 256 B | the clean-start stub (60 B, `strd`); bank 1, because it runs before stock's MPU setup |
+| DSP window A | `0x080D8900..0x080E0000` | 30,464 B | later (P4): the hot DSP |
+| M7 code | `0x081C5A00..0x081C9E00` | 17 KB | `m7.elf`, first block of the append run in flash bank 2 (2,990 B in P0) |
+| CTRL_INPUT | `0x081C9E00..0x081CA000` | 512 B | the hold shortcuts' input hook (later) |
+| COND_UI, M4_CODE | `0x081CA000`, `0x081CA100..0x081CF900` | 256 B, 22 KB | probability helpers (later); the black box (19,228 B in P0) |
+| HOLD, CTRL, STEP, M4_POLY, SYNTH_UI, SYNTH | `0x081CF900..0x081DBD00` | | fixed slots for P2..P4 |
+| DSP cold | `0x081DBD00..0x081DFE98` | 16,792 B | the rest, up to the ceiling |
+
+RAM: stock 1.7.1's M7 stack moved up into 1.6.8's slice, so the build moves it down 0xF40 (all twelve literals, all or
+none: `m7_stack_move`): heap `0x24020AA8..0x24049B48` (3,904 B less than stock), stack `0x24049B48..0x2404DB48` (16 KB),
+RAMCHK axi `0x2404DB48..0x2404DB80`, the slice `0x2404DB80..0x24050000` (0x2480 B; RAMCHK top from `+0x2000`). The
+clean-start stub zeroes `0x2404DB48..0x24050000` with `strd`. Stock's boot check (limit `0x24050000`) passes the moved
+stack top; build.py hashes it (`check_boot_check`).
 
 ## Not yet
 

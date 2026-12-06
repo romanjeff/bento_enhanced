@@ -1,9 +1,406 @@
-# scratch draft facts 1.6.8 -> 1.7.1 (address-port assessment, 2026-12-05). Only measured values.
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Verified facts for 1.6.8 -> 1.7.1 (docs/plan-171-port.md). Only measured values; decisions are marked as such.
+
+FACTS / REVIEWED / HINTS work as in facts_161_168 (tools/addrmap/README.md). In addition:
+NEW: entries that do not exist in stock_168 (gen_table.py adds them to the drafted table with status "new"; it checks
+`orig` against the image, a NAME_SHA const against sha256(NAME .. NAME_END), and writes their fingerprints like any other).
+    "NAME": dict(kind="code" | "data" | "ram" | "const" | "ours" | ..., value=..., evidence="...", note="...", orig="hex")
+STRIP_OLD_EVIDENCE: a REVIEWED entry without its own note keeps stock_168's note text but not its bracketed
+"[reviewed: ...]" / "[verified: ...]" parts, which name 1.6.8 addresses.
+
+P0 (2026-12-05, Claude for Jeff): the black box (core + bbox) on 1.7.1. Evidence: the reviews in scratch
+evidence/171/p0 (diag-probes, events, memory, bbox-sites, layout-build), each re-measured by a skeptic. Labels: M =
+measured on stock 1.7.1 (sha 565ae126...), decision = a P0 decision (D1 .. D6 in docs/plan-171-port.md, P0 section).
+"""
+
 FACTS = {
     "REG_KEYS": (538, "fact", "M: REG_BUILD 0x0816CA24 movw r0,#0x4340 = 538 x 32 (1.6.8 498); emulated builder: 391 entries, keys 0x002..0x1F1 unchanged, new 0x1F2..0x219"),
-    "VERSION_STR": (0x0819AA48, "fact", "M: only 1.7.1\0 in the image"),
 }
-REVIEWED = {}
+
+STRIP_OLD_EVIDENCE = True
+
+# D1: the M7 stack and heap end move down 0xF40 (stock's stack moved up into 1.6.8's slice).
+_SHIFT = ("decision D1: stock's M7 stack top 0x2404EA88 and heap end 0x2404AA88 move down 0xF40 together (build.py "
+          "m7_stack_move: all 12 literals or none); 0xF40 keeps the heap size 0 mod 16 as stock (0x290A0) and the stack bottom's "
+          "32 B line phase (memory review + skeptic, M: unicorn reset with all 12 words patched reaches main with sp = the new top, "
+          "no write at or above it)")
+
+REVIEWED = {
+    # ======== P0 layout (layout-build review; placement per decision D2) ========
+    "APPEND_FROM": dict(value=0x081C5A00,
+                        note="first appended block (1.7.1: the M7 C code, then the hold input hook, COND_UI and the M4 blocks), "
+                             "after stock's image end (SIZE)",
+                        evidence="M: stock 1.7.1 ends 0x081C59B4 (SIZE 0x1859B4); next 0x100 boundary; the only image word valued in "
+                                 "0x081C59B4..0x081C5A00 is 0x08100568 = 0x081C59B4 (the M4 image's flash end); words valued in "
+                                 "[0x081C5A00, 0x081E0000): APPEND_WINDOW_WORDS (14, instruction encodings / packed data), no movt "
+                                 "#0x081C/#0x081D (layout-build scan171.py, appwords.py, movt.py; skeptic re-measured)"),
+    "M7_TRAMP": dict(value=0x080D8400,
+                     note="M7 trampolines (1 KB) in stock's M7 zero gap (bank 1, window A's start: decision D2)",
+                     evidence="M: M7 .data LMA ends 0x080D82D4 (M7_DATA_END), 0x080D82D4..0x080E0000 all zero, no image word valued "
+                              "in 0x080D8400..0x080D8900 except 0x081BC488 (packed data, not read by a PC-relative load); decision "
+                              "D2: in bank 1 so poly_at's bcond_w (T3, +-1 MB) reaches it from POLY_SITE 0x08064706 (P1); MPU R4 "
+                              "0x08000000 1 MB write-through executable"),
+    "M7_CODE": dict(value=0x081C5A00,
+                    note="M7 C code (0x4400 slot), first block of the append run in flash bank 2 (decision D2)",
+                    evidence="= APPEND_FROM (build.py layout_packed checks it); M: unicorn MPU_SETUP 0x08050B20: MPU_CTRL 0x5 "
+                             "(PRIVDEFENA), nothing covers 0x08100000..0x081DFFFF (default map: Code, executable while privileged; "
+                             "skeptic: no CONTROL write sets nPRIV); keystone b.w/bl from 0x0804xxxx..0x080Dxxxx to 0x081Cxxxx decode "
+                             "back exact (T4 +-16 MB); 1.6.8 full m7.elf 15,224 B"),
+    "M7_LIMIT": dict(value=0x081C9E00, note="end of our M7 C code slot (0x4400 = 17,408 B)",
+                     evidence="M7_CODE + 0x4400 (2,184 B over 1.6.8's full 15,224 B)"),
+    "CTRL_INPUT": dict(value=0x081C9E00,
+                       note="hold shortcuts: M7 pad input hook (0x200 slot, after M7_LIMIT in the bank-2 run)",
+                       evidence="M7_LIMIT; 1.6.8 m7_controls_input 296 B; the hook runs in the main loop after MPU_SETUP (bank 2 "
+                                "executes through the default map); check_ctrl_placement / check_layout bound it"),
+    "CTRL_STARTUP": dict(value=0x080D8800,
+                         note="clean-start stub (BE4.47, core) + hold state init: 0x100 slot in bank 1 (decision D2)",
+                         evidence="M7_TRAMP + 0x400; decision D2: the stub runs in the reset handler before stock's MPU_SETUP, so "
+                                  "it stays in bank 1 (the bootloader's MPU / cache state is unmeasured; 1.6.8 ran it from bank 1 "
+                                  "0x080DF800); M: zero in the base (window check above); CTRL_STARTUP_SITE 0x080404B6 b.w reaches it"),
+    "M7_DSP": dict(value=0x080D8900,
+                   note="DSP window A (hot DSP, P4) in the M7 zero gap above our bank-1 slots (1.7.1)",
+                   evidence="CTRL_STARTUP + 0x100 (decision D2: 30,464 B to M7_DSP_LIMIT); M: 0x080D82D4..0x080E0000 all zero; "
+                            "P4 must give check_dsp_assumptions a per-base alignment / guard (0x080D8900 is not 4 KB aligned)"),
+    "M7_DSP_LIMIT": dict(value=0x080E0000, note="end of DSP window A (the disk-mode image starts here)",
+                         evidence="M: the disk-mode image starts at 0x080E0000 (match.py segments: 0x080E0000..0x080F8E7C)"),
+    "DSP_WINDOW_WORDS": dict(value=(0x080885EC, 0x080F6F3C, 0x081BA138, 0x081BDA0C),
+                             note="image words whose value falls in DSP window A, none of them a literal",
+                             evidence="M (P0 implementer, aligned scan of [0x080D8900, 0x080E0000)): 0x080885EC = mov.w r8,#0xd "
+                                      "(as 1.6.8's 0x0808586C); 0x080F6F3C / 0x081BA138 / 0x081BDA0C: packed data (layout-build "
+                                      "appwords.py: none read by a PC-relative load); 0x081BC488 (layout-build's fifth word) is "
+                                      "valued below 0x080D8900, in our bank-1 slots"),
+    "M7_DATA_END": dict(value=0x08040568, orig="d4820d08",
+                        evidence="M: M7 startup copy table: ldr r0,[0x08040568] at 0x08040488 = 0x080D82D4 = LMA 0x080D8104 + 0x1D0 "
+                                 "(.data 0x24000000..0x240001D0, copy at 0x0804044C); 0x080D82D4..0x080E0000 all zero"),
+    # ======== P0 RAM: our slice above the moved M7 stack (memory + layout-build reviews; D1) ========
+    "D2_SLICE": dict(value=0x2404DB80,
+                     note="our reset-surviving shared RAM (1.7.1: AXI 0x2404DB80..0x24050000, 0x2480 B, above the moved M7 stack; "
+                          "0x80 aligned: build.py slice_align; the name is 1.6.1's). M7: MPU R1 write-back no-write-allocate; "
+                          "M4: MPU R0 Device (-mstrict-align)",
+                     evidence="M: unicorn MPU_SETUP: R1 0x24000000 512 KB WB noWA, R2 0x24050000 Device; the two top-down AXI "
+                              "allocators (M7 0x0804AFC0, M4 0x08104F6C) start at 0x24080000 and cap at used 0x30000 (floor "
+                              "0x24050000); image words valued in [0x2404DB48, 0x24050000): the 6 M7_SP_LITS (patched) + "
+                              "OUR_RAM_WORDS; no movt #0x2404; " + _SHIFT),
+    "D2_SLICE_END": dict(value=0x24050000, note="end of our slice (M7 MPU R2, Device, starts here; stock's boot check limit)",
+                         evidence="M: MPU R2 base 0x24050000 (emulated); BOOT_CHECK_SP_LIMIT 0x080A5AB4 = 0x24050000; the AXI "
+                                  "allocators' floor; diag_shared.h uses +0..+0x2000"),
+    "RAMCHK_AXI": dict(value=0x2404DB48,
+                       note="RAMCHK guard band: AXI from the moved M7 stack top to our slice (56 B)",
+                       evidence="= OUR_M7_STACK_TOP (decision D1; full-descending stack: no push writes at or above the initial "
+                                "SP; M: emulated reset writes nothing at or above it until our zeroing)"),
+    "RAMCHK_AXI_END": dict(value=0x2404DB80, note="end of the guard band (= D2_SLICE)",
+                           evidence="D2_SLICE (m4_diag.c static assert RAMCHK_AXI_END == D2_SLICE)"),
+    "RAMCHK_D2A": dict(absent=True, value=None, note="1.6.1's RAMCHK block above the M4 stack in D2: none on 1.7.1",
+                       evidence="M: M4 vector SP 0x3003B9D8, linker table 0x08100510..1C: 0x3003B9D8, 0x3003A5D8 (bottom); "
+                                "0x3003B9D8..0x3003C000 is the M4 reset code's temporary stack; our slice is in AXI"),
+    "RAMCHK_D2B": dict(value=0x2404FB80,
+                       note="RAMCHK block above the used part of our slice (slice + 0x2000 .. D2_SLICE_END, 0x480 B; printed as 'top')",
+                       evidence="D2_SLICE + 0x2000 (check_slice_assumptions and m4_diag.c's static assert require it)"),
+    "OUR_RAM_WORDS": dict(value=(0x0805B910, 0x080A3FC8, 0x080AC580, 0x080AC5A0, 0x080AC5C0, 0x080E86B0, 0x0810D028, 0x0811CDB8),
+                          note="image words whose value falls in our RAM ranges, M7_SP_LITS excluded (the build patches those): "
+                               "instruction encodings, not literals",
+                          evidence="M: every aligned word in [0x2404DB48, 0x24050000) but the 6 SP literals: ldr.w/str.w rX,[rY,#0x404] "
+                                   "(0x0805B910, 0x080A3FC8, 0x080AC580/5A0/5C0, 0x080E86B0, 0x0810D028) and orr.w (0x0811CDB8); the "
+                                   "every-halfword decode's one hit (0x080AC52C -> 0x080AC580) is a literal-pool word after pop "
+                                   "{r4-r6,pc} 0x080AC522 (memory + layout-build, skeptic re-measured)"),
+    "M7_HEAP_END_LITS": dict(value=(0x08040588, 0x080AB63C, 0x080AB9B0),
+                             note="the heap-role literals of M7_HEAP_END (the whole-image set is these + M7_STACK_BOTTOM_LITS)",
+                             evidence="M: each holds 0x2404AA88; readers 0x080404A8 reset heap init, 0x080AB618 free() upper bound, "
+                                      "0x080AB91A malloc() (every-halfword PC-relative decode; memory skeptic: 1.6.8 schema kept)"),
+    "M7_STACK_BOTTOM_LITS": dict(value=(0x08040514, 0x080920F4, 0x080AD458),
+                                 note="the stack-bottom literals of M7_HEAP_END (reset MSP bottom, audio-loop canary / DMA lower "
+                                      "bound, main's 0xDEADBEEF sentinel)",
+                                 evidence="M: each holds 0x2404AA88; readers 0x0804042A reset handler, 0x08091E5A audio loop "
+                                          "(STACK_CANARY), 0x080AD132 main (STACK_SENTINEL); with M7_HEAP_END_LITS the value occurs "
+                                          "exactly 6 times aligned and 6 times in the raw bytes"),
+    "M7_HEAP_END": dict(value=0x2404AA88, note="stock M7 heap end = stack bottom (build.py m7_stack_move moves it: OUR_M7_HEAP_END)",
+                        evidence="M: literal count 6 / 6, no movw #0xAA88 / movt #0x2404; reset handler: .bss 0x240001D0..0x24020AA8, "
+                                 "heap 0x24020AA8..0x2404AA88 (one free block 0x29FE0), stack 0x2404AA88..0x2404EA88 (16 KB)"),
+    "M7_STACK_TOP": dict(value=0x2404EA88, note="stock initial M7 MSP (build.py m7_stack_move moves it: OUR_M7_STACK_TOP)",
+                         evidence="M: the vector word 0x08040000; literal count 6 / 6 (M7_SP_LITS), no movw #0xEA88 / movt #0x2404; "
+                                  "unicorn reset to main 0x080AD120 arrives with sp = 0x2404EA88"),
+    "M7_HEAP_START": dict(value=0x24020AA8, note="M7 heap start (end of .bss)",
+                          evidence="M: literal count 8 / 8; reset handler .bss zero 0x240001D0..0x24020AA8 and free-block init at "
+                                   "0x24020AA8 (0x080404A6..B4); free() lower bound literal 0x080AB638 (memory, bbox-sites)"),
+    # ======== P0 core: MPU, pool, Region (memory + bbox-sites reviews) ========
+    "MPU_SETUP": dict(value=0x08050B20,
+                      evidence="M: called from main 0x080AD1A0; unicorn run with the HAL stubbed: 15 regions identical to 1.6.8's "
+                               "(R1 AXI 0x24000000 512K WB noWA, R2 0x24050000 64K Device, R4 0x08000000 1M WT exec, R8 0xC4000000 "
+                               "32M WB noWA, R12 0x081E0000 128K XN, R14 0x3003C000 16K Device), Enable(4) = PRIVDEFENA, R15 free; "
+                               "skeptic: byte compare, only the 17 bl offsets differ, HAL functions identical"),
+    "MPU_SETUP_END": dict(value=0x08050CF0, evidence="M: end of the literal pool (last literal 0x0300000D at 0x08050CEC)"),
+    "MPU_SETUP_SHA": dict(value="2a0fb13f761910b1e671d8b0fb8e15067936457501e6e0f8cda8db88bafc74fe",
+                          evidence="M: sha256 of 0x08050B20..0x08050CF0; differs from 1.6.8's only by the 17 bl encodings"),
+    "POOL_INIT_FLASH": dict(value=0x080D8264,
+                            evidence="M: .data image 0x080D8104 -> 0x24000000 puts 0x080D8264 at POOL_LEFT_RAM 0x24000160: words "
+                                     "0x05000000, 0xC1000000 (the only such pair in the image)"),
+    "POOL_LEFT_INIT": dict(value=0x05000000, evidence="M: read at POOL_INIT_FLASH"),
+    "POOL_CUR_INIT": dict(value=0xC1000000, evidence="M: read at POOL_INIT_FLASH + 4"),
+    "POOL_LEFT_RAM": dict(value=0x24000160, evidence="M: literal count 3 / 3 (POOL_LEFT_LITS)"),
+    "POOL_CUR_RAM": dict(value=0x24000164, evidence="M: literal count 1 / 1 (POOL_CUR_LITS)"),
+    "POOL_LEFT_LITS": dict(value=(0x080A5AD0, 0x080A5B48, 0x080A5DF8),
+                           evidence="M: every literal of POOL_LEFT_RAM (read at 0x080A592C boot check, 0x080A5B40, 0x080A5D00 bump)"),
+    "POOL_CUR_LITS": dict(value=(0x080A5DFC,), evidence="M: every literal of POOL_CUR_RAM (read at 0x080A5D0E)"),
+    "ALLOC_BUMP": dict(value=0x080A5D00,
+                       evidence="M: the ext pool bump, 24 B byte-identical to 1.6.8's (same sha); the allocator 0x080A5C00.. matches "
+                                "1.6.8's for 120 instructions (masked)"),
+    "ALLOC_BUMP_LEN": dict(value=24, evidence="M: ALLOC_BUMP_SHA covers 0x080A5D00..0x080A5D18"),
+    "ALLOC_BUMP_SHA": dict(value="47ab21ca7e946522a97a537bc9d3fdccbdb6106b5075451942aeaf786b7d8fdb",
+                           evidence="M: sha256 of 0x080A5D00..0x080A5D18 (= 1.6.8's)"),
+    "EXT_POOL_END": dict(value=0xC6000000,
+                         evidence="M: POOL_LEFT_INIT + POOL_CUR_INIT; literal count 1 / 1 (0x081C58B8, M4 .data next to "
+                                  "0xC8000000 / 0x24080000; 1.6.8 0x081B6D7C)"),
+    "REGION": dict(value=0xC5FFC000, note="M1 state Region: top 16 KB of the M7 ext pool (v3.70)",
+                   evidence="EXT_POOL_END - M1_REGION_RESERVE 0x4000; M: no image word in [0xC5FF0000, 0xC6000000), no movt "
+                            "#0xC5xx; under M7 MPU R8 (WB) and M4 R3 (WB)"),
+    "PROBE_SCRATCH": dict(value=0xC5FF0000, note="M7 memory price check scratch, 8 x 32 B below the Region",
+                          evidence="M: as REGION (no image word or movt into [0xC5FF0000, 0xC6000000))"),
+    "M4_STACK_BOTTOM": dict(value=0x3003A5D8,
+                            note="M4 main stack bottom (the M4 linker table at 0x08100514: vector SP 0x3003B9D8 - 0x1400); "
+                                 "check_slice_assumptions keeps our RAM out of it",
+                            evidence="M: 0x08100510..1C = 0x3003B9D8, 0x3003A5D8, 0x3003B9D8, 0x3003B9D8; 0x3003A5D8 also at "
+                                     "0x08100588 / 0x0810169C / 0x08117070 / 0x0819551C (bbox-sites; layout skeptic)"),
+    "VERSION_STR": dict(value=0x0819AA48, orig="312e372e31000000",
+                        note="version string slot (boot label copies 6 bytes; also %s-cont-%d)",
+                        evidence="M: '1.7.1' + 3 NULs, the only '1.7.1' in the image; '%s-cont-%d' follows at 0x0819AA50; two "
+                                 "literals (0x0813442C, 0x0816B8AC): snprintf at 0x08134414 and the boot label 0x0816B86C"),
+    # ---- core: clean-start stub site in the M7 reset handler ----
+    "CTRL_STARTUP_SITE": dict(value=0x080404B6, orig="24482449", note="M7 startup: two literal loads (init array bounds)",
+                              evidence="M: reset handler 0x080403CC..0x08040500 byte-identical to 1.6.8 except the bl to SystemInit; "
+                                       "the site follows .data copy, .bss zero and heap init; stub_emu.py: the clean-start stub with "
+                                       "the stack move applied zeroes its range, pushes below it, 20 constructors run (bbox-sites)"),
+    "CTRL_STARTUP_LITS": dict(value=(0x080ADFBC, 0x080AE00C),
+                              evidence="M: the words the two site loads read (pool 0x08040548 / 0x0804054C): the init array, 20 "
+                                       "entries (1.6.8: 19)"),
+    # ======== P0 bbox: the black box's M4 hooks (bbox-sites review) ========
+    "SAVE_WRITE_SITE": dict(value=0x08133604, note="project writer PROJECT_WRITE 0x081334E0: bl FILE_WRITER (diagnostics dump hook)",
+                            evidence="M: bl FILE_WRITER (00f0dafa) with r0 = [sp,#8] = the path (no other store to [sp,#8]), r1 = "
+                                     "sp+0x14, r2 = r5 = the writer's r1, r3 = [sp,#0xc]; returns to mov r5,r0. The function changed "
+                                     "(path in [sp,#8] not r8, bl 0x0817F30C added) but the call FILE_WRITER(path, obj, r2, r3) is "
+                                     "the same, so the dump stub holds; build.py re-checks the bl target. New FILE_WRITER callers "
+                                     "(/Plugins/loaded.xml 0x0817D632, index.xml 0x0817E7D4) are not hooked"),
+    "FILE_WRITER": dict(value=0x08133BBC, note="stock file writer (path, obj, buf, chunk)",
+                        evidence="M: = 1.6.8 0x0813184C for its whole body (64 instructions masked: 0 diffs); FIL still 0x58 B "
+                                 "(memset 0x58 before f_open 0x081223AC), reads no stack argument"),
+    "M4_BL_TARGET": dict(value=0x08101D20, note="the defaultTask loop's per-tick function (m4_tick calls it first)",
+                         evidence="M: moved from 1.6.8 0x08101C78; 96 instructions identical (masked); takes (r0, r1) only"),
+    "M4_BL_SITE": dict(value=0x08116AB4, orig="ebf734f9", note="defaultTask loop: bl to the per-tick function",
+                       evidence="M: byte context identical to 1.6.8 0x08114E7C apart from bl offsets and literals: mov r1,r5; mov "
+                                "r0,r6; bl 0x08101D20; then r0-r3 are set again before use and the result is not read"),
+    # ======== P0 diag probes: stock state the black box reads (diag-probes review) ========
+    "AUDIO_DMA_EVENTS": dict(value=0x2401F01C,
+                             evidence="M: main audio loop object 0x2401F000 (ldr r0 at 0x080AD4F6, bl 0x08091E40) + 0x1C: ldr r5,[r0,#0x1c] "
+                                      "at 0x08091E68; writer DMA callback 0x08092280 (bic #1; adds #2; [orr #1]) = 1.6.8 0x0808EE20, so "
+                                      ">> 1 = events"),
+    "PANEL_BOOTED": dict(value=0x2401ED82, note="Controller word: nonzero right after it boots (panel frame + 0x42)",
+                         evidence="M: frame = pad receiver object 0x2401C940 (ldr r0 at 0x08091F80, bl PAD_RECEIVER 0x08090DA0) + 0x2400 "
+                                  "(add.w r5,r0,#0x2400 at 0x08090DA4; 1.6.8 +0x1328); +0x42 read by 0x080A8B60 (ldrh.w [r0,#0x42]); "
+                                  "frame class unchanged (reset 0x080903E0 / ctor 0x08090400 clear 0x48 B from +8; 1.7.1 copy "
+                                  "0x080A3320 = 1.6.8 0x0809EA20). The draft's 0x2401DCAA was wrong"),
+    "PANEL_CRC": dict(value=0x2401ED8C, note="panel frame + 0x4C",
+                      evidence="M: frame 0x2401ED40 + 0x4C, the last word of the 0x48-byte packet copy (1.7.1 0x080A3320); no direct "
+                               "accessor in either image, layout carried from 1.6.8"),
+    "PANEL_TYPE": dict(value=0x2401ED48, note="frame type: 3 = panel data (panel frame + 8)",
+                       evidence="M: PACKET_VALID 0x080A8E60 ldrb r0,[r0,#8] (= 1.6.8 0x080A35A0); receiver 0x08090DC2 ldrb.w "
+                                "r2,[obj+0x2000,#0x408]; cmp r2,#3"),
+    "PANEL_BUTTONS": dict(value=0x2401ED50, note="panel frame + 0x10",
+                          evidence="M: button test 0x080A8BAA ldrh r2,[r0,#0x10] (= 1.6.8 0x080A334A); frame as PANEL_BOOTED"),
+    "LOAD_RING": dict(value=0x100451BC, note="stock's audio load ring object, through the alias the M7 writes it by",
+                      evidence="M: *PRODUCER_GLOBAL + 0x51BC: render scope 0x08090440 ldr.w r8,=0x2401C92C; ldr r0,[r8]; bl "
+                               "0x08085A20 (movw r0,#0x51bc; adds; bl 0x080588A0); the object comes from 0x08085CA0 (ldr "
+                               "r0,=0x10040000), stored to 0x2401C92C at 0x080AD390; ring code 0x080588A0 = 1.6.8 0x08056EC0. "
+                               "I: no other writer of PRODUCER_GLOBAL (not checked, as on 1.6.8)"),
+    "CTRL_LINK": dict(value=0x2401F510, evidence="M: literal count 7 / 7; ldr r0,=0x2401F510 at 0x0804A460 -> b.w 0x08084260 (rx); "
+                                                 "link code 0x08084260..0x08084700 = 1.6.8 0x08081520.. except the SPI1_HANDLE literal"),
+    "SPI1_HANDLE": dict(value=0x2401FEA0, evidence="M: literal count 7 / 7; 0x08049B92 ldr r0,=0x2401FEA0 -> b.w 0x0804A480 "
+                                                   "(HAL_SPI_TransmitReceive_DMA: [ip,#0x80] Lock, [ip,#0x81] State)"),
+    "PASS_TIMER": dict(value=0x2401F358, evidence="M: literal count 1 / 1 (0x08059D38); its user 0x08059CE0 = 1.6.8 0x080582E0 "
+                                                  "instruction for instruction (+4 last)"),
+    "AUDIO_BLOCK_STATS": dict(value=0x2401F6B8, evidence="M: literal count 1 / 1; ldr.w sb,=0x2401F6B8 at 0x08091E72, sb not reassigned "
+                                                         "in the loop; same fields and order as 1.6.8"),
+    "AUDIO_GAP_STATS": dict(value=0x2401F6D8, evidence="M: literal count 2 / 2 (0x08092118, 0x08092274); same loop, same fields"),
+    "LOAD_RING_VALUES": dict(value=0x8, evidence="M: ring code 0x080588A0: uxtb r2,idx; add.w r2,lr,r2,lsl #2; vstr s13,[r2,#8] 0x08058914"),
+    "LOAD_RING_IDX": dict(value=0x408, evidence="M: same code: ldr.w r3,[lr,#0x408] 0x080588FC; adds #1; str.w 0x08058918 (unmasked)"),
+    "LOAD_RING_START": dict(value=0x414, evidence="M: same code: ldr.w r1,[r0,#0x414] 0x080588A2, str.w CYCCNT [lr,#0x414] 0x080588B8"),
+    "LINK_TX": dict(value=0x190, evidence="M: CTRL_LINK tx 0x080844E0: ldr/str [r4,#0x190] 0x0808451E/26"),
+    "LINK_RX": dict(value=0x194, evidence="M: rx 0x08084260 (r5 = 0x2401F510): ldr/str [r5,#0x194] 0x08084288/92"),
+    "LINK_BAD": dict(value=0x19C, evidence="M: rx: ldr/str [r5,#0x19c] 0x080842A8/B4 when PACKET_VALID 0x080A8E60 fails"),
+    "LINK_VERSION": dict(value=0x1A2, evidence="M: rx: ldrh r3,[r4,#0xc]; strh.w r3,[r5,#0x1a2] 0x0808429C"),
+    "SPI_STATE": dict(value=0x81, evidence="M: HAL_SPI_TransmitReceive_DMA 0x0804A480: ldrb.w [ip,#0x81] 0x0804A48E, strb.w #5 0x0804A4C4"),
+    "PASS_TIMER_LAST": dict(value=0x4, evidence="M: 0x08059CEA str r3,[r2,#4], r2 = PASS_TIMER (= 1.6.8 0x080582EA)"),
+    "AUDIO_BLOCK_WRONG_HALF": dict(value=0x4, evidence="M: main audio loop 0x08091E40: ldr/str [sb,#4] 0x080921EA/F0"),
+    "AUDIO_BLOCK_HEAD": dict(value=0xC, evidence="M: same loop: ldr.w [sb,#0xc] 0x0809205A/64, str.w 0x080921A4"),
+    "AUDIO_BLOCK_HEAD_WRONG": dict(value=0x18, evidence="M: same loop: ldr/str [sb,#0x18] 0x080921F8/0x08092202"),
+    "AUDIO_GAP_MAX": dict(value=0x8, evidence="M: same loop, gap stats: ldr/str [r1,#8] 0x08092024/2A"),
+    "AUDIO_GAP_UNDER": dict(value=0xC, evidence="M: same loop: [r2,#0xc] 0x08092036/3A"),
+    "AUDIO_GAP_OVER": dict(value=0x10, evidence="M: same loop: [r2,#0x10] 0x08092212/16"),
+    "AUDIO_GAP_TIMEOUTS": dict(value=0x14, evidence="M: same loop: [r2,#0x14] 0x08092246/4A"),
+    "AUDIO_GAP_POLLS": dict(value=0x18, evidence="M: same loop: [r3,#0x18] 0x080921C0/C8"),
+    "AUDIO_GAP_WAITS": dict(value=0x1C, evidence="M: same loop: [r3,#0x1c] 0x080921BA/BE"),
+    # ======== P0 events: the event ids the black box reads (events review). Only the M4 UI ids (UI_POST) shifted +2
+    # in 0xB9..; the M7 / link ids did not ========
+    "EV_PAD_PRESS": dict(value=0xAC, evidence="M: pad receiver 0x08090DA0 movs r3,#0xac at 0x080910FA; 0x0809A6C0 cmp r3,#0xac; "
+                                              "pad router tbh case 0xAC -> 0x08088FC0"),
+    "EV_PAD_RELEASE": dict(value=0xAD, evidence="M: pad receiver movs r3,#0xad at 0x08090F3E; 0x0809A6C4 cmp r3,#0xad; router case 0xAD"),
+    "EV_PAD_PRESSURE": dict(value=0xAE, evidence="M: pad receiver mvn r3,#0x51 at 0x08090EEE; pad router 0x08088D60 subs r3,#2; cmp "
+                                                 "r3,#0xae (0x08088D7A); case 0xAE -> 0x0808930E, the post at LIVE_SITE 0x0808936A"),
+    "EV_VOICE_PRESSURE": dict(value=0x0E, evidence="M: pad router case 0xAE: movs r2,#0xe 0x0808933C, BUS_POST at LIVE_SITE 0x0808936A; "
+                                                   "External handler cmp #2 / #3 0x08064700/04, bne.w POLY_SITE 0x08064706"),
+    "EV_TRACK_NOTE_ON": dict(value=0x02, evidence="M: External handler cmp r3,#2 at 0x08064700; BUS_POST producers e.g. 0x080875C4"),
+    "EV_TRACK_NOTE_OFF": dict(value=0x03, evidence="M: External handler cmp r3,#3 at 0x08064704; BUS_POST producers e.g. 0x08087902"),
+    "EV_OBJ_NOTE_ON": dict(value=0xB9, evidence="M: M4 producer movs r1,#0xb9 at 0x08130084 -> post 0x0810D608; M7 consumer cmp r3,#0xb9 "
+                                                "at 0x0805F1E0, case 0x0805F2E0 posts MIDI 0x5B"),
+    "EV_OBJ_NOTE_OFF": dict(value=0xBA, evidence="M: M4 producer movs r1,#0xba at 0x0813004E; M7 cmp r3,#0xba at 0x0805F1E4, case "
+                                                 "0x0805F2A0 posts MIDI 0x5C"),
+    "EV_MIDI_NOTE_ON": dict(value=0x5B, evidence="M: M4 MIDI task cmp r5,#0x5b at 0x08105480; subs r5,#0x5b 0x08105488; cmp #8; MIDI_JT "
+                                                 "0x08105494[0] (status 0x90); M7 producer movs r3,#0x5b 0x0805F2FA"),
+    "EV_MIDI_NOTE_OFF": dict(value=0x5C, evidence="M: cmp r5,#0x5c at 0x08105484; MIDI_JT[1] (status 0x80); M7 movs r3,#0x5c 0x0805F2B6"),
+    "EV_MIDI_BEND": dict(value=0x5D, evidence="M: MIDI_JT[2] = 0x08105351 (status 0xE0); M7 forwarder tbh case 0x5D 0x0809091E"),
+    "EV_MIDI_CC": dict(value=0x5E, evidence="M: MIDI_JT[3] (status 0xB0); M7 producer movs r2,#0x5e 0x08086D2E"),
+    "EV_MIDI_POLY_AT": dict(value=0x5F, note="MIDI-out poly pressure: ours, in an unused MIDI_JT slot",
+                            evidence="M: MIDI_JT[4] = 0x081054BF = M4_LOOP (unused in stock); M7 forwarder 0x080905B4 sends it to "
+                                     "the default path 0x08090806 -> ring post"),
+    "EV_MIDI_CHAN_AT": dict(value=0x60, note="MIDI-out channel pressure: ours, in an unused MIDI_JT slot",
+                            evidence="M: MIDI_JT[5] = M4_LOOP (unused in stock); forwarder default as 0x5F"),
+    "EV_MIDI_RT_FIRST": dict(value=0x61, evidence="M: MIDI_JT[6] (status 0xF8); M7 producer movs r3,#0x61 0x0806FC2A"),
+    "EV_MIDI_RT_LAST": dict(value=0x63, evidence="M: MIDI_JT[8] (status 0xFC); bound cmp r5,#8 at 0x0810548A; M7 movs r3,#0x63 0x0806FAE8"),
+    "MIDI_RING_RD": dict(value=0x2340,
+                         note="M7 -> M4 MIDI ring object (h_ring's obj): read index, M4-written (alone in its cache line: I, the "
+                              "object is allocated at runtime; its 32 B alignment is inferred from the ctor layout)",
+                         evidence="M: M4 reader add.w r4,sl,#0x2000; ldr.w r3,[r4,#0x340] 0x08105428/2C; advance add.w r0,sl,#0x2340 "
+                                  "0x08105478; M7 ctor add.w r7,r4,#0x2340 at 0x08085D36; entries +0x21C0 + 24 x (i & 0xF) end at "
+                                  "+0x2340; next field +0x2380; the only two add.w #0x2340 in 1.7.1"),
+    "MIDI_RING_WR": dict(value=0x2360, note="M7 -> M4 MIDI ring object: write index (M7)",
+                         evidence="M: H_RING_SITE 0x08085C60: add.w ip,r0,#0x2000; ldr.w r3,[ip,#0x360]; movw r0,#0x2360 at 0x08085C8E; "
+                                  "M4 reader ldr.w r2,[r3,#0x360] at 0x081054C6"),
+    # ======== P0 trace (2026-12-05): the four M7 entry trampolines (build.py M7_HOOKS, m7_diag.c h_*), each
+    # replaying the 4 bytes it replaces and resuming at site + 4. Measured on stock 1.7.1 against 1.6.8
+    # (scratch p0/trace: tdis.py, xref.py, fdiff.py masked compare, lc.py literal counts). No branch in the
+    # image targets site + 2 or site + 4 of any of the four (xref.py brute-force bl / b.w scan), so the
+    # 4-byte b.w and the replayed instruction are safe.
+    "H_INPUT_SITE": dict(
+        value=0x0805B420, orig="2de9f043",
+        note="MIDI input handler entry (h_input trampoline)",
+        evidence="engine input handler entry (1.6.8 0x08059960): push.w {r4-r9,lr} (the replayed prologue), "
+                 "ldr r3,[r1,#8]; sub sp,#0x24; mov r4,r1; mov r7,r0; adds r5,r3,#2; ldrb r2,[r1] identical; "
+                 "r0 = engine, r1 = event: the queue drain 0x08059C88..0x08059CCC (= 1.6.8 0x08058288, same "
+                 "code) copies entry engine+0x2C80+24*(rd&0x3F) to sp+0x20, mov r0,r8; add r1,sp,#0x20; bl at "
+                 "0x08059CBA; the other caller is the b.w thunk 0x0805A000 (9 bl, all in the pad receiver, "
+                 "events 0x8F/0x90/0x91, as 1.6.8 0x080585E0). Pad events reach it through the engine queue "
+                 "post 0x0805B080 (= 1.6.8 0x080595C0, same code: 64 x 24 B at +0x2C80, wr +0x32A0) from "
+                 "PAD_RECEIVER 0x08090DA0 with r0 = [fp,#0x8d0] (1.6.8 +0x8c8): event zeroed by 0x080A6680, "
+                 "ev[0] byte = 0xAC (0x080910FA) / 0xAD (0x08090F3E) / 0xAE (mvn #0x51, 0x08090EEE), ev[2] = -2, "
+                 "ev[3] = pad r7, ev[4] = new pressure (press: r4, pressure: ldrh [r6], release: 0), the "
+                 "layout h_input reads (type ev[0]&0xFF, pad ev[3] < 16, raw ev[4]&0xFFFF). Body vs 1.6.8 "
+                 "(masked, 0x0805B420..0x0805B7F0 vs 0x08059960..0x08059D10): the same dispatch (ev[2] == -2 "
+                 "-> 0x8F/0x90/0x91/0x0A/0x3E cases, else 0x3E key case, else BUS_POST 0x080A41A0 with "
+                 "engine+0x7190); diffs are engine field offsets (0x8000+0xBEA -> 0x9000+0x462, key table "
+                 "0x8CB2 -> 0x952B), key bound 0x1F2 -> 0x21A (movw #0x219; bls) and new cases (0x214/0x215) "
+                 "past the old end: none read by h_input"),
+    "H_SEND_SITE": dict(
+        value=0x080678A8, orig="8c4630b5",
+        note="msg_send body (h_send trampoline)",
+        evidence="msg_send 0x080678A0 (1.6.8 0x08065B20): ldr.w r3,[r0,#0x600]; cmp r3,#0x3f; bhi 0x080678E0 "
+                 "(bx lr); then the site mov ip,r1; push {r4,r5,lr} (replayed, lr still the caller's: the "
+                 "trampoline's mov r2,lr gives h_send the caller), returns to 0x080678AC; 0x080678A0..0x080678E2 "
+                 "identical to 1.6.8 apart from the bhi target (queue count +0x600, 64 x 24-byte entries); "
+                 "147 callers, 144 bl + 3 b.w tail calls (1.6.8 143 + 3; through a tail call h_send logs the outer "
+                 "caller), r0 = queue, r1 = event"),
+    "H_RING_SITE": dict(
+        value=0x08085C60, orig="00f5005c",
+        note="M7->M4 ring post entry (h_ring trampoline)",
+        evidence="ring post entry (1.6.8 0x08082F20): add.w ip,r0,#0x2000 (replayed); ldr.w r3,[ip,#0x360]; "
+                 "and #0xf; entry +0x21C0 + 24 x (wr & 0xF); movw r0,#0x2360 at 0x08085C8E; b.w 0x080A6660 "
+                 "(dsb; [r0] += 1, = 1.6.8 0x080A10A0); identical to 1.6.8 apart from that b.w target; returns "
+                 "to 0x08085C64; one caller, bl at 0x08090816 (MIDI forwarder default path, add r1,sp,#0x10; "
+                 "ldr.w r0,[r8]), as 1.6.8 0x0808D676: r0 = ring object, r1 = event"),
+    "H_CONSUME_SITE": dict(
+        value=0x08067840, orig="d0f80036",
+        note="queue read entry (h_consume trampoline)",
+        evidence="queue read entry (1.6.8 0x08065AC0): ldr.w r3,[r0,#0x600] (replayed); cmp r3,r1; push {r4,lr}; "
+                 "bhi: copies entry r1 (24 B) to r2 and returns 1, else returns 0; 0x08067840..0x08067886 "
+                 "identical to 1.6.8 apart from the bhi target; returns to 0x08067844 (the replayed ldr sets no "
+                 "flags; the trampoline restores APSR anyway); 71 bl callers (1.6.8 69); r0 = queue, r1 = index "
+                 "(h_consume acts on index 0 only), r2 = destination, which the trampoline saves before its "
+                 "mov r2,lr and restores before the replay"),
+}
+
+# ======== P0 new names (D6): not in stock_168 (1.6.x never builds the stack move); gen_table.py adds them as status "new".
+NEW = {
+    "M7_SP_LITS": dict(kind="data", value=(0x08040000, 0x08040510, 0x08040518, 0x0804051C, 0x08092268, 0x080A5AB8),
+                       note="every word holding stock's M7 stack top (build.py m7_stack_move patches all six to one value: "
+                            "0x08040518 / 0x0804051C must stay equal or the reset handler switches to the PSP)",
+                       evidence="M: every word == 0x2404EA88 (6, none unaligned, no movw/movt): vector; 0x08040428/36/38 reset "
+                                "handler (MSP top / PSP top, bottom); 0x08092160/0x08092252 audio loop DMA bound; 0x080A59B2 / "
+                                "0x080A5A00 BOOT_CHECK (memory, bbox-sites, skeptics)"),
+    "M7_SP_LIT_READERS": dict(kind="data", value=(0x08040428, 0x08040436, 0x08040438, 0x08092160, 0x08092252, 0x080A59B2, 0x080A5A00),
+                              note="every PC-relative load of an M7_SP_LITS word (tests)",
+                              evidence="M: ldr / ldr.w / ldrd / vldr / adr decoded at every halfword (memory review, skeptic)"),
+    "M7_HEAP_LIT_READERS": dict(kind="data", value=(0x0804042A, 0x080404A8, 0x08091E5A, 0x080AB618, 0x080AB91A, 0x080AD132),
+                                note="every PC-relative load of an M7_HEAP_END_LITS / M7_STACK_BOTTOM_LITS word (tests)",
+                                evidence="M: the same decode (memory review, skeptic)"),
+    "OUR_M7_STACK_TOP": dict(kind="ours", value=0x2404DB48, note="P0: the M7 stack top after build.py moves it down 0xF40",
+                             evidence=_SHIFT + "; 8 aligned (the reset handler bics #7); boot check passes (<= 0x24050000)"),
+    "OUR_M7_HEAP_END": dict(kind="ours", value=0x24049B48,
+                            note="P0: heap end / stack bottom after the move (stack stays 16 KB; heap 0x24020AA8.. = 0x290A0)",
+                            evidence=_SHIFT + "; M: no image word valued in [0x24049B48, 0x2404AA88)"),
+    "APPEND_WINDOW_WORDS": dict(kind="data", value=(0x0804E044, 0x0804E064, 0x080F7B30, 0x08109278, 0x0812ACE4, 0x0812AD48,
+                                                    0x0813B304, 0x0814223C, 0x08144D38, 0x08144E48, 0x08153AF0, 0x08154434,
+                                                    0x08158120, 0x081BAD2C),
+                                note="image words valued in our append area [APPEND_FROM, 0x081E0000), none a literal",
+                                evidence="M: every aligned word valued in [0x081C5A00, 0x081E0000): ldr.w r0,[r0,#0x81c] (0x0804E044/64), "
+                                         "add.w r8,X,#0x1c (0x08109278 .. 0x08158120), packed data (0x080F7B30 / 0x081BAD2C); no "
+                                         "PC-relative read except APPEND_WINDOW_DECODES (layout-build appwords.py, skeptic)"),
+    "APPEND_WINDOW_DECODES": dict(kind="data", value=(0x0804DE42,),
+                                  note="the conservative decode's false hits on APPEND_WINDOW_WORDS",
+                                  evidence="M: the halfword at 0x0804DE42 (second half of orr ip,ip,#0x40000000 at 0x0804DE40, not a "
+                                           "load) decodes as a read of 0x0804E044"),
+    "OUR_RAM_DECODES": dict(kind="data", value=(0x080AC52C,),
+                            note="the conservative every-halfword decode's false hits on OUR_RAM_WORDS (test_slice)",
+                            evidence="M: the halfword at 0x080AC52C decodes as ldr.n reading 0x080AC580, but it lies in the literal "
+                                     "pool after pop {r4-r6,pc} at 0x080AC522 (the word 0x080B4A14, loaded by ldr r0,[pc,#0x10] at "
+                                     "0x080AC51A): not an instruction (memory + layout-build reviews, skeptic re-measured)"),
+    "BOOT_CHECK": dict(kind="code", value=0x080A58E0, note="stock's boot margin check (prints pools, hangs on SP / pool margins)",
+                       evidence="M: push.w {r4-r11,lr}; reached only by b.w from 0x0805AE14; fails into b . at 0x080A9520 (watchdog "
+                                "boot loop) when the SP literal 0x080A5AB8 > [0x080A5AB4] 0x24050000, AXI pool < 0x1000 left, shared "
+                                "pool < 0x4000, ext pool [0x24000160] < 0x100000; emu_bootcheck.py: stock and the moved SP pass, SP "
+                                "0x24050008 hangs"),
+    "BOOT_CHECK_END": dict(kind="code", value=0x080A5ADC, note="end of BOOT_CHECK's literal pool",
+                           evidence="M: last literal 0x080AE5C8 at 0x080A5AD8; next function 0x080A5AE0"),
+    "BOOT_CHECK_SHA": dict(kind="const", value="8e1631c8f68455a54b3bf8aa026237c58aabba3e45bf6cebe00a4f46c65b769b",
+                           note="sha256 of BOOT_CHECK .. BOOT_CHECK_END in the base image (thresholds, limit and SP literal)",
+                           evidence="M: memory + layout-build, both skeptics"),
+    "BOOT_CHECK_SP_LIMIT": dict(kind="data", value=0x080A5AB4, orig="00000524",
+                                note="the boot check's SP limit literal (0x24050000)",
+                                evidence="M: ldr r3,[0x080A5AB4] at 0x080A59B0, cmp with the SP literal 0x080A5AB8; bhi -> hang"),
+    "STACK_CANARY": dict(kind="code", value=0x08091E40, note="main audio loop entry: stack-bottom canary 0x57AC2674",
+                         evidence="M: function entry after zero padding 0x08091E38..3F; ldr r1,=0x57AC2674 (0x080920F0) at 0x08091E46, "
+                                  "ldr r7,=bottom 0x08091E5A, str r1,[r7] 0x08091E66, per-block ldr [r7] / cmp / trap str 0x08091EB8..C2 "
+                                  "(memory skeptic's correction of 0x08091E56)"),
+    "STACK_CANARY_END": dict(kind="code", value=0x08091EC6, note="end of the canary span", evidence="M: as STACK_CANARY"),
+    "STACK_CANARY_SHA": dict(kind="const", value="955b737b5d5a06d6835e8494a36a3f16a07b5ee2512d5ef60157d7be4bb36d9c",
+                             note="sha256 of STACK_CANARY .. STACK_CANARY_END", evidence="M: memory skeptic; P0 implementer"),
+    "STACK_SENTINEL": dict(kind="code", value=0x080AD132, note="main: 4 x 0xDEADBEEF at the stack bottom (line read-back)",
+                           evidence="M: r2 = bottom (0x080AD458), r1 = 0xDEADBEEF, r3 = r2 & ~0x1F; ends at dsb 0x080AD162; no code "
+                                    "reads the sentinel"),
+    "STACK_SENTINEL_END": dict(kind="code", value=0x080AD162, note="end of the sentinel span", evidence="M: as STACK_SENTINEL"),
+    "STACK_SENTINEL_SHA": dict(kind="const", value="7f99e7a26a9fa5d342c6707805b4d02c8aebe0a2e118462eab878c2fe31eeda7",
+                               note="sha256 of STACK_SENTINEL .. STACK_SENTINEL_END", evidence="M: memory review, skeptic"),
+    "HEAP_FREE": dict(kind="code", value=0x080AB60C, note="stock M7 free(): ignores p < heap start or p > heap end",
+                      evidence="M (P0 implementer, capstone): cbz r0 at 0x080AB60C (the entry, after the 0x7FC00000 literal at "
+                               "0x080AB608), push {r3,lr}; p < [0x080AB638] 0x24020AA8 or p > [0x080AB63C] heap end -> return; "
+                               "tests-design skeptic: free 0x080AB60C"),
+    "HEAP_FREE_END": dict(kind="code", value=0x080AB640, note="end of free()'s literals", evidence="M: literals 0x080AB638 / 3C"),
+    "HEAP_FREE_SHA": dict(kind="const", value="f241944b90bb71ce104ae6ed9528c3c4b38bdec187a2b43baa5c870a37c19bb7",
+                          note="sha256 of HEAP_FREE .. HEAP_FREE_END", evidence="M: P0 implementer"),
+    "HEAP_MALLOC": dict(kind="code", value=0x080AB918, note="stock M7 malloc(): best fit, carves from the block top",
+                        evidence="M: push {r4,lr}; end - start <= 0x10 -> NULL; n = (size + 0x13) & ~0xF; free list 0x24000178; "
+                                 "the smallest larger block shrinks and the chunk is its top"),
+    "HEAP_MALLOC_END": dict(kind="code", value=0x080AB9BC, note="end of malloc()'s literals", evidence="M: literals 0x080AB9B0 / B4 / B8"),
+    "HEAP_MALLOC_SHA": dict(kind="const", value="9151ad41aab975f2a5f50fe3f7c82a83127c5f00147a626324827cc3dbaba611",
+                            note="sha256 of HEAP_MALLOC .. HEAP_MALLOC_END", evidence="M: memory review, skeptic"),
+}
+
 KEY_RANGES = ((0x002, 0x1F1, 0),)
 FACT_NEEDS_REVIEW = {}
 REVIEW_OURS = {}

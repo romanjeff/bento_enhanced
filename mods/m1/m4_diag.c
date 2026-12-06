@@ -389,7 +389,13 @@ static const RamBlock RAM_BLOCKS[2] = {
 };
 #ifndef BE_OMIT_DRUMS
 _Static_assert(SLICE(DK4_SLICE) == S_RAMCHK_D2B, "DK4 takes the start of RAMCHK top");
+/* P0 review: on 1.7.1 the slice is 0x2480 B and DK4 would take all of RAMCHK top: ramchk_arm would then write its magic at
+ * S_D2_SLICE_END, outside our slice (stock's Device RAM). A drums build must make room first (no byte change: assert only). */
+_Static_assert(SLICE(DK4_SLICE_END) < S_D2_SLICE_END, "RAMCHK top is empty: DK4 reaches the end of the slice");
+#else
+_Static_assert(S_RAMCHK_D2B < S_D2_SLICE_END, "RAMCHK top is empty");
 #endif
+_Static_assert(S_RAMCHK_AXI < S_RAMCHK_AXI_END, "RAMCHK axi is empty");
 _Static_assert(S_RAMCHK_AXI_END == S_D2_SLICE && S_RAMCHK_D2B == S_D2_SLICE + 0x2000u, "RAMCHK blocks around the slice");
 #endif
 #define RAMCHK_N (sizeof(RAM_BLOCKS) / sizeof(RAM_BLOCKS[0]))
@@ -491,6 +497,8 @@ static void counters(Out *o) {
     u32 rg = CFG->region;
 #ifndef BE_OMIT_SYNTH
     int taken = (SYNTH_TAKE >> 24) == SYNTH_TAKE_TAG;   /* the M7 publishes it after the Region's zeroing (m7_polyat.c) */
+#elif defined(BE_NO_POLY_CAP)
+    int taken = 0;                                   /* P0 (1.7.1): no poly cap, nothing takes or zeroes the Region */
 #else
     int taken = 1;                                   /* 1.6.1: the v3.70 reservation, no take word */
 #endif

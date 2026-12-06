@@ -29,8 +29,13 @@ S = None   # the base's table (bases.Base), set by use_base(); stock addresses a
 # Largest main image the bootloader has accepted on the device (Lab CH10). A
 # 0x1A0800-byte image reaching 0x081E0000 was refused; the M7 MPU maps
 # 0x081E0000.. as a read-only data region (persistent storage).
-PROVEN_MAX_SIZE = 0x18D334
+PROVEN_MAX_SIZE = 0x18D334          # 1.6.1 / 1.6.8 (our own device proof); a base may set its own (BASE_SETTINGS proven_max)
 FORBIDDEN_FROM = 0x081E0000
+AUX_END = 0x08100000                # the disk-mode (aux) image ends where the M4 half starts: [M7_IMAGE_END, AUX_END) is never written
+def proven_max(module):
+    """P0 (1.7.1): the largest image this base may build. 1.7.1: bento-playground's 0x19FE98 (same hardware revision, image end
+    0x081DFE98; docs/plan-171-port.md); 1.6.x: PROVEN_MAX_SIZE."""
+    return BASE_SETTINGS[module].get("proven_max", PROVEN_MAX_SIZE)
 
 # M7 heap: stock ends it at S.M7_HEAP_END (three literals, identified by Lab).
 # v2.3-v3.15 lowered it (1.6.1: 0x24048DA0 -> 0x24048400) for our RAM slice; that broke loading
@@ -78,6 +83,31 @@ BASE_SETTINGS = {
                       groups=("trace", "stall", "irq30", "bbox", "poly_cap", "retrig", "cond_engine", "nmod", "inta_curve",
                               "poly_at", "inta_live", "cond_ui", "step", "hold", "analog", "note0", "drums"), default_off=("mx", "drums"), omit_off=("drums",),
                       m4_note_on=dict(msg="add r5, sp, #4; ", ch="r9", note="r6", val="r4", port="r7", sink="r4", sink_lit=True)),
+    # P0 (docs/plan-171-port.md, P0 section): the 1.7.1 line is 5.x. Ported: core + bbox + trace (decision D4: trace is
+    # default-on as on 1.6.8; h_consume publishes the M7 heap/MSP data). Every other group is default_off (left out).
+    # proven_max: bento-playground's image end 0x081DFE98 (same hardware revision). slice_align: our slice is 0x80 aligned
+    # above the moved M7 stack. clean_strd: the clean-start stub zeroes with strd (whole 64-bit AXI ECC words; its range is
+    # 8 aligned). m7_stack_move: build.py moves stock's M7 stack top and heap end down 0xF40 (stock's stack moved up into
+    # 1.6.8's slice; m7_stack_move()). core_names: entries only this base's core reads (new on 1.7.1: facts.py NEW).
+    # layout: the packed append run in flash bank 2 from APPEND_FROM (layout_packed); bank1: the trampolines and the
+    # clean-start stub stay in stock's M7 zero gap (the stub runs before stock's MPU setup; poly_at's bcond_w reaches 1 MB).
+    # m4_flags: -mstrict-align (the M4 MPU maps our AXI slice Device); BE_REC_WORD_LOG is 1.6.8's (its producer is in m4_step).
+    "stock_171": dict(version="5.00", proven_max=0x19FE98, m4_flags=("-mstrict-align",),
+                      m7_flags=("-DBE_NOTES_ABOVE_127", "-DBE_PLAY_COUNT_WRAP"),
+                      groups=("trace", "bbox"),
+                      default_off=("stall", "irq30", "poly_cap", "retrig", "cond_engine", "nmod", "inta_curve",
+                                   "poly_at", "inta_live", "cond_ui", "step", "hold", "mx", "analog", "drums", "note0"),
+                      omit_off=("drums",), m4_note_on=None,
+                      slice_align=0x80, clean_strd=True, m7_stack_move=True,
+                      core_names=("M7_SP_LITS", "M7_STACK_BOTTOM_LITS", "M7_HEAP_START", "OUR_M7_STACK_TOP", "OUR_M7_HEAP_END",
+                                  "APPEND_WINDOW_WORDS", "APPEND_WINDOW_DECODES",
+                                  "BOOT_CHECK", "BOOT_CHECK_END", "BOOT_CHECK_SHA", "BOOT_CHECK_SP_LIMIT",
+                                  "STACK_CANARY", "STACK_CANARY_END", "STACK_CANARY_SHA",
+                                  "STACK_SENTINEL", "STACK_SENTINEL_END", "STACK_SENTINEL_SHA",
+                                  "HEAP_FREE", "HEAP_FREE_END", "HEAP_FREE_SHA", "HEAP_MALLOC", "HEAP_MALLOC_END", "HEAP_MALLOC_SHA"),
+                      layout=dict(bank1=dict(m7_tramp=0x400, ctrl_startup=0x100),
+                                  m7_code=0x4400, ctrl_input=0x200, cond_ui=0x100, m4_code=0x5800, hold=(0x100, 0x100),
+                                  ctrl=(0x200, 0xC00), step=(0x400, 0x4A00), m4_poly=0x100, synth_ui=0x100, synth=0x6400)),
 }
 VERSION = DISPLAY = None              # set by use_base() from BASE_SETTINGS (display: boot label, max 6 characters)
 # Bisect builds (diagnosis only): BE_DISABLE="step,hold" leaves those groups' stock
@@ -474,7 +504,7 @@ def plan(base, disabled):
     lean = {src: source_refs(base, src, disabled, tuple(omit_flags(gs)))
             for src, _, gs in SOURCES if any(g in OMIT_DEFINES for g in gs)}
     def needs(g):
-        n = set(GROUP_NAMES[g])
+        n = set(GROUP_NAMES[g]) | (set(BASE_SETTINGS[base.module].get("core_names", ())) if g == "core" else set())
         for src, _, gs in SOURCES:
             if (gs == () and g == "core") or g in gs:
                 n |= lean[src] if src in lean and g not in OMIT_DEFINES else refs[src]
@@ -522,7 +552,10 @@ def refuse_message(base, refused, omitted):
 
 
 def layout(S):
-    """Our placement for this base: the appended M4 blocks in order, and our shared lines."""
+    """Our placement for this base: the appended M4 blocks in order, and our shared lines. P0: a base with BASE_SETTINGS
+    layout (1.7.1) gets the packed layout (layout_packed); 1.6.x keeps this one."""
+    if "layout" in BASE_SETTINGS[S.module]:
+        return layout_packed(S, BASE_SETTINGS[S.module]["layout"])
     L = dict(M7_TRAMP=S.M7_TRAMP, M7_CODE=S.M7_CODE, M7_LIMIT=S.M7_LIMIT, CTRL_INPUT=S.CTRL_INPUT,
              CTRL_STARTUP=S.CTRL_STARTUP, APPEND_FROM=S.APPEND_FROM)
     L["COND_UI"] = S.APPEND_FROM                               # probability clamp helpers
@@ -541,14 +574,89 @@ def layout(S):
     L["M4_CHAN"] = L["M4_POLY"] + 0x80
     # S6a (analog): synth UI entry table + wrappers, then m4_synth.c, sized at link time up to the proven image size
     L["SYNTH_UI"] = L["M4_POLY_LIMIT"]; L["SYNTH_CODE"] = L["SYNTH_UI"] + 0x100
-    L["SYNTH_LIMIT"] = (BASE + PROVEN_MAX_SIZE) & ~3
+    L["SYNTH_LIMIT"] = (BASE + proven_max(S.module)) & ~3
     L["CTRL_STATE"] = S.D2_SLICE + 0x8A0                       # M7-only line (hold shortcuts)
     L["INST_HOLD"] = S.D2_SLICE + 0x8F0                        # m4_controls.c InstHold
     L["LAYOUT"] = dict(M7_TRAMP=L["M7_TRAMP"], M7_CODE=L["M7_CODE"], M4_CODE=L["M4_CODE"], HOLD_WRAP=L["HOLD_WRAP"],
                        HOLD_CODE=L["HOLD_CODE"], CTRL_WRAP=L["CTRL_WRAP"], CTRL_CODE=L["CTRL_CODE"],
                        STEP_WRAP=L["STEP_WRAP"], STEP_CODE=L["STEP_CODE"], M4_POLY=L["M4_POLY"],
                        IMAGE_END=L["M4_POLY_LIMIT"])
+    # P0: each M7 block's own end (one slice on 1.6.x: the trampolines end where the C code starts, the input hook where the
+    # startup stub does), and our places in stock's M7 zero gap (the flash guard's windows, all zero in the base image)
+    L["M7_TRAMP_LIMIT"] = L["M7_CODE"]
+    L["CTRL_INPUT_LIMIT"] = L["CTRL_STARTUP"]
+    L["CTRL_STARTUP_LIMIT"] = L["CTRL_STARTUP"] + 0x100
+    L["M7_APPEND_END"] = None                                  # no M7 block in the append area
+    L["BANK1_SLOTS"] = ((L["M7_TRAMP"], L["M7_LIMIT"]), (L["CTRL_INPUT"], L["CTRL_STARTUP_LIMIT"]))
     return L
+
+
+def layout_packed(S, lay):
+    """P0 (1.7.1, docs/plan-171-port.md D2): the trampolines and the clean-start stub stay in stock's M7 zero gap (bank 1:
+    M7_TRAMP, then CTRL_STARTUP; the stub runs in the reset handler before stock's MPU setup, and poly_at's bcond_w reaches
+    only 1 MB); every other block of ours is one packed run from APPEND_FROM in flash bank 2: the M7 C code, the hold
+    shortcuts' input hook, the probability helpers, the M4 blocks as on 1.6.8, the synth UI, and the cold DSP up to the
+    ceiling (proven_max). The table's ours entries (M7_TRAMP .. CTRL_STARTUP) must be what this computes (no drift)."""
+    L = {}
+    b1 = lay["bank1"]
+    L["M7_TRAMP"] = S.M7_TRAMP; L["M7_TRAMP_LIMIT"] = S.M7_TRAMP + b1["m7_tramp"]
+    L["CTRL_STARTUP"] = L["M7_TRAMP_LIMIT"]; L["CTRL_STARTUP_LIMIT"] = L["CTRL_STARTUP"] + b1["ctrl_startup"]
+    a = S.APPEND_FROM
+    def take(name, n):
+        nonlocal a
+        L[name] = a
+        a += n
+    take("M7_CODE", lay["m7_code"]); L["M7_LIMIT"] = a
+    take("CTRL_INPUT", lay["ctrl_input"]); L["CTRL_INPUT_LIMIT"] = L["M7_APPEND_END"] = a
+    take("COND_UI", lay["cond_ui"]); L["COND_UI_LIMIT"] = a
+    take("M4_CODE", lay["m4_code"]); L["M4_LIMIT"] = a
+    take("HOLD_WRAP", lay["hold"][0]); take("HOLD_CODE", lay["hold"][1]); L["HOLD_LIMIT"] = a
+    take("CTRL_WRAP", lay["ctrl"][0]); take("CTRL_CODE", lay["ctrl"][1]); L["CTRL_LIMIT"] = a
+    take("STEP_WRAP", lay["step"][0]); take("STEP_CODE", lay["step"][1]); L["STEP_LIMIT"] = a
+    take("M4_POLY", lay["m4_poly"]); L["M4_CHAN"] = L["M4_POLY"] + 0x80; L["M4_POLY_LIMIT"] = a
+    take("SYNTH_UI", lay["synth_ui"]); take("SYNTH_CODE", lay["synth"]); L["SYNTH_LIMIT"] = a
+    L["DSP_COLD"] = a
+    L["DSP_COLD_LIMIT"] = (BASE + proven_max(S.module)) & ~3
+    if L["DSP_COLD"] > L["DSP_COLD_LIMIT"]:
+        raise SystemExit(f"layout ({S.label}, P0): the fixed slots end at {a:#x}, past the ceiling {L['DSP_COLD_LIMIT']:#x}")
+    for n in ("M7_TRAMP", "M7_CODE", "M7_LIMIT", "CTRL_INPUT", "CTRL_STARTUP"):
+        if getattr(S, n) != L[n]:
+            raise SystemExit(f"layout ({S.label}, P0): the table's {n} {getattr(S, n):#x} is not the packed layout's {L[n]:#x}")
+    L["BANK1_SLOTS"] = ((L["M7_TRAMP"], L["M7_TRAMP_LIMIT"]), (L["CTRL_STARTUP"], L["CTRL_STARTUP_LIMIT"]))
+    L["CTRL_STATE"] = S.D2_SLICE + 0x8A0
+    L["INST_HOLD"] = S.D2_SLICE + 0x8F0
+    L["APPEND_FROM"] = S.APPEND_FROM
+    L["LAYOUT"] = {k: L[k] for k in ("M7_TRAMP", "CTRL_STARTUP", "M7_CODE", "COND_UI", "M4_CODE", "HOLD_WRAP", "HOLD_CODE",
+                                     "CTRL_WRAP", "CTRL_CODE", "STEP_WRAP", "STEP_CODE", "M4_POLY")}
+    L["LAYOUT"]["IMAGE_END"] = L["M4_POLY_LIMIT"]
+    return L
+
+
+GUARD_WINDOWS = ()                    # set by build(): our places in the stock M7 image's zero gap (+ the DSP window with a synth)
+
+
+def blank(addr, n):
+    """The bytes a block of ours replaces: stock's zero gap inside the base image, erased flash (0xFF) in the append area."""
+    return bytes(n) if addr < BASE + S.size else b"\xff" * n
+
+
+def flash_guard(addr, size, expect, why):
+    """P0: every write of every build (patch() and extend()). Refuses: below the image (0x08040000), at or past this base's
+    ceiling (proven_max) or 0x081E0000 (M7 MPU R12: persistent storage), the disk-mode image [M7_IMAGE_END, AUX_END), a
+    write into stock's bytes that does not name the bytes it replaces (expect None), and a write over zero bytes of the
+    stock M7 image outside our declared windows (GUARD_WINDOWS): zero there is stock's gap, ours only where we said so.
+    Stock patch sites are allowed because they name their original (non-zero) bytes, not by an address list."""
+    end = addr + size
+    ceiling = BASE + proven_max(S.module)
+    if addr < BASE or end > ceiling or end > FORBIDDEN_FROM:
+        raise SystemExit(f"flash guard: {why}: {addr:#x}..{end:#x} is outside {BASE:#x}..{min(ceiling, FORBIDDEN_FROM):#x}")
+    if addr < AUX_END and end > M7_IMAGE_END:
+        raise SystemExit(f"flash guard: {why}: {addr:#x}..{end:#x} reaches the disk-mode image {M7_IMAGE_END:#x}..{AUX_END:#x}")
+    if addr < BASE + S.size and expect is None:
+        raise SystemExit(f"flash guard: {why}: a write into stock's bytes at {addr:#x} names no original bytes")
+    if size and addr < M7_IMAGE_END and expect is not None and not any(expect):
+        if not any(lo <= addr and end <= hi for lo, hi in GUARD_WINDOWS):
+            raise SystemExit(f"flash guard: {why}: {addr:#x}..{end:#x} writes stock M7 zero bytes outside our windows")
 
 
 def use_base(s):
@@ -694,6 +802,7 @@ def compile_elf(srcs, cpu, ld, out, origin, limit, extra=()):
            "-ffunction-sections", "-fdata-sections", "-Wall", "-Werror",
            "-Wl,--gc-sections", "-include", str(syms_h), f"-I{out.parent}", f"-Wl,--script={ld}", "-Wl,--entry=0",
            *(SETTINGS["m4_flags"] if cpu == "cortex_m4" else SETTINGS["m7_flags"]),
+           *(("-DBE_M7_STACK_MOVED",) if SETTINGS.get("m7_stack_move") else ()),   # diag_shared.h: moved bounds or #error
            *[f"-DBE_NO_{g.upper()}" for g in sorted(DISABLED)], *omit_flags(OMITTED),
            *extra, *map(str, srcs), "-o", str(out)]
     subprocess.run(cmd, check=True)
@@ -838,17 +947,29 @@ def check_ctrl_placement(S, window):
     window (window: (M7_DSP, M7_DSP_LIMIT) when the build has one, else None), and end at or below the M7 image's end.
     (Zero in the base image: patch() checks the bytes it replaces.)"""
     def fail(what): raise SystemExit(f"hold-shortcut stubs ({S.label}, BE4.44 W0): {what}")
-    lo, mid, hi = S.CTRL_INPUT, S.CTRL_STARTUP, S.CTRL_STARTUP + 0x100
-    if lo & 3 or mid & 3 or not lo < mid:
-        fail(f"CTRL_INPUT {lo:#x} / CTRL_STARTUP {mid:#x}: not word aligned, in order")
-    spans = [("our M7 slice (M7_TRAMP .. M7_LIMIT)", S.M7_TRAMP, S.M7_LIMIT)]
+    if "layout" in BASE_SETTINGS[S.module]:                  # P0 (1.7.1): the input hook in bank 2, the startup stub in bank 1
+        L = layout(S)
+        stubs = [("CTRL_INPUT", S.CTRL_INPUT, L["CTRL_INPUT_LIMIT"]), ("CTRL_STARTUP", S.CTRL_STARTUP, L["CTRL_STARTUP_LIMIT"])]
+        spans = [("the M7 trampolines (M7_TRAMP)", S.M7_TRAMP, L["M7_TRAMP_LIMIT"]),
+                 ("our M7 code (M7_CODE .. M7_LIMIT)", S.M7_CODE, S.M7_LIMIT)]
+    else:
+        stubs = [("CTRL_INPUT .. CTRL_STARTUP + 0x100", S.CTRL_INPUT, S.CTRL_STARTUP + 0x100)]
+        spans = [("our M7 slice (M7_TRAMP .. M7_LIMIT)", S.M7_TRAMP, S.M7_LIMIT)]
+        if S.CTRL_INPUT & 3 or S.CTRL_STARTUP & 3 or not S.CTRL_INPUT < S.CTRL_STARTUP:
+            fail(f"CTRL_INPUT {S.CTRL_INPUT:#x} / CTRL_STARTUP {S.CTRL_STARTUP:#x}: not word aligned, in order")
     if window:
         spans.append(("the DSP window (M7_DSP .. M7_DSP_LIMIT)", *window))
-    for what, a, b in spans:
-        if lo < b and a < hi:
-            fail(f"{lo:#x}..{hi:#x} overlaps {what} {a:#x}..{b:#x}")
-    if hi > M7_IMAGE_END:
-        fail(f"{lo:#x}..{hi:#x} runs past the M7 image's end {M7_IMAGE_END:#x} (the disk-mode image)")
+    for name, lo, hi in stubs:
+        if lo & 3:
+            fail(f"{name} {lo:#x} is not word aligned")
+        for what, a, b in spans + [(n, x, y) for n, x, y in stubs if n != name]:
+            if lo < b and a < hi:
+                fail(f"{name} {lo:#x}..{hi:#x} overlaps {what} {a:#x}..{b:#x}")
+        if lo >= S.APPEND_FROM:                              # P0: in the append area, bounded by the ceiling
+            if hi > BASE + proven_max(S.module):
+                fail(f"{name} {lo:#x}..{hi:#x} runs past the ceiling {BASE + proven_max(S.module):#x}")
+        elif hi > M7_IMAGE_END:
+            fail(f"{name} {lo:#x}..{hi:#x} runs past the M7 image's end {M7_IMAGE_END:#x} (the disk-mode image)")
 
 
 def elf_load(e, lo, hi):
@@ -1046,20 +1167,25 @@ def check_slice_assumptions(img, S):
     def word(a): return struct.unpack_from("<I", img, a - BASE)[0]
     def fail(what): raise SystemExit(f"Our RAM ({S.label}, S2): {what}; re-verify the slice for this firmware")
     ranges = our_ram(S)
-    if S.D2_SLICE & 0xFFF or S.D2_SLICE_END - S.D2_SLICE < 0x2000 or S.RAMCHK_D2B != S.D2_SLICE + 0x2000:
-        fail("the slice is not a 4 KB aligned block of at least 0x2000 bytes with the top block at +0x2000")
-    if word(BASE) != S.M7_STACK_TOP:
+    cfg = BASE_SETTINGS[S.module]
+    align = cfg.get("slice_align", 0x1000)                   # P0: 1.7.1 0x80 (above the moved M7 stack)
+    if S.D2_SLICE & (align - 1) or S.D2_SLICE_END - S.D2_SLICE < 0x2000 or S.RAMCHK_D2B != S.D2_SLICE + 0x2000:
+        fail(f"the slice is not a {align:#x} aligned block of at least 0x2000 bytes with the top block at +0x2000")
+    if word(BASE) != S.M7_STACK_TOP:                         # the base image: stock's stack top (build() moves it later)
         fail(f"the M7's initial stack pointer is {word(BASE):#x}, not M7_STACK_TOP")
+    top, moved = S.M7_STACK_TOP, ()
+    if cfg.get("m7_stack_move"):                             # P0 (1.7.1): m7_stack_move() moves the stack below our RAM
+        top, moved = S.OUR_M7_STACK_TOP, tuple(S.M7_SP_LITS)
     m4_sp = word(0x08100000)                                 # M4 vector table (the M4 image half)
     if not S.M4_STACK_BOTTOM < m4_sp:
         fail(f"the M4's initial stack {m4_sp:#x} is not above M4_STACK_BOTTOM {S.M4_STACK_BOTTOM:#x}")
     for lo, hi in ranges:
-        if lo >> 24 == S.M7_STACK_TOP >> 24 and lo < S.M7_STACK_TOP:
-            fail(f"{lo:#x} is below the M7 stack top {S.M7_STACK_TOP:#x}")
+        if lo >> 24 == top >> 24 and lo < top:
+            fail(f"{lo:#x} is below the M7 stack top {top:#x}")
         if lo < m4_sp and S.M4_STACK_BOTTOM < hi:
             fail(f"{lo:#x}..{hi:#x} overlaps the M4's stack {S.M4_STACK_BOTTOM:#x}..{m4_sp:#x}")
     words = struct.unpack_from(f"<{len(img) // 4}I", img)
-    found = tuple(BASE + 4 * i for i, w in enumerate(words) if any(lo <= w < hi for lo, hi in ranges))
+    found = tuple(BASE + 4 * i for i, w in enumerate(words) if any(lo <= w < hi for lo, hi in ranges) and BASE + 4 * i not in moved)
     if found != tuple(sorted(S.OUR_RAM_WORDS)):
         new, gone = sorted(set(found) - set(S.OUR_RAM_WORDS)), sorted(set(S.OUR_RAM_WORDS) - set(found))
         fail(f"image words pointing into our RAM changed: new {[hex(a) for a in new]}, gone {[hex(a) for a in gone]}")
@@ -1070,6 +1196,147 @@ def check_slice_assumptions(img, S):
             v = (h1 & 15) << 12 | (h1 >> 10 & 1) << 11 | (h2 >> 12 & 7) << 8 | h2 & 255
             if v in tops:
                 fail(f"movt #{v:#x} at {BASE + k:#x} may build an address in our RAM")
+
+
+def check_layout(S, L):
+    """P0 (packed layout only): the append area starts after stock's image; the blocks of the bank-2 run are in order, word
+    aligned, from APPEND_FROM up to the ceiling (proven_max, below 0x081E0000); the bank-1 slots lie in stock's M7 zero gap
+    (above the M7 image's .data, below the disk-mode image), all zero in the base image (build() checks that)."""
+    def fail(what): raise SystemExit(f"layout ({S.label}, P0): {what}")
+    if S.APPEND_FROM < BASE + S.size:
+        fail(f"APPEND_FROM {S.APPEND_FROM:#x} is inside stock's image (ends {BASE + S.size:#x})")
+    order = ("M7_CODE", "M7_LIMIT", "CTRL_INPUT", "CTRL_INPUT_LIMIT", "COND_UI", "COND_UI_LIMIT", "M4_CODE", "M4_LIMIT",
+             "HOLD_WRAP", "HOLD_CODE", "HOLD_LIMIT", "CTRL_WRAP", "CTRL_CODE", "CTRL_LIMIT", "STEP_WRAP", "STEP_CODE",
+             "STEP_LIMIT", "M4_POLY", "M4_POLY_LIMIT", "SYNTH_UI", "SYNTH_CODE", "SYNTH_LIMIT", "DSP_COLD", "DSP_COLD_LIMIT")
+    v = [L[k] for k in order]
+    if v != sorted(v) or v[0] != S.APPEND_FROM or v[-1] > min(BASE + proven_max(S.module), FORBIDDEN_FROM):
+        fail("blocks out of order or outside APPEND_FROM .. ceiling: " + ", ".join(f"{k}={L[k]:#x}" for k in order))
+    if any(x & 3 for x in v):
+        fail("a block is not word aligned")
+    slots = sorted(L["BANK1_SLOTS"])
+    for (lo, hi), nxt in zip(slots, slots[1:] + [(M7_IMAGE_END, M7_IMAGE_END)]):
+        if lo & 3 or not BASE < lo < hi <= nxt[0] or hi > M7_IMAGE_END:
+            fail(f"bank-1 slot {lo:#x}..{hi:#x} is not a word-aligned block below the disk-mode image {M7_IMAGE_END:#x}")
+
+
+def pc_reads(img):
+    """Every word a PC-relative load could read, decoding every halfword as one (conservative): {word: [halfword addrs]}."""
+    reads = {}
+    for k in range(0, len(img) - 4, 2):
+        h = struct.unpack_from("<H", img, k)[0]
+        a = None
+        if 0x4800 <= h <= 0x4FFF:
+            a = ((BASE + k + 4) & ~3) + (h & 0xFF) * 4
+        elif h in (0xF8DF, 0xF85F):
+            imm = struct.unpack_from("<H", img, k + 2)[0] & 0xFFF
+            a = ((BASE + k + 4) & ~3) + (imm if h == 0xF8DF else -imm)
+        if a is not None:
+            reads.setdefault(a, []).append(BASE + k)
+    return reads
+
+
+def check_append_window(img, S):
+    """P0 (packed layout): the stock words valued in our append area [APPEND_FROM, 0x081E0000) are exactly the reviewed
+    ones (APPEND_WINDOW_WORDS: instruction encodings and packed data), none is read by a PC-relative load except through the
+    reviewed mid-instruction decodes (APPEND_WINDOW_DECODES), and no movt builds an address there."""
+    def fail(what): raise SystemExit(f"append window ({S.label}, P0): {what}; re-review APPEND_WINDOW_WORDS")
+    lo, hi = S.APPEND_FROM, FORBIDDEN_FROM
+    words = struct.unpack_from(f"<{len(img) // 4}I", img)
+    near = tuple(BASE + 4 * i for i, w in enumerate(words) if lo <= w < hi)
+    if near != tuple(sorted(S.APPEND_WINDOW_WORDS)):
+        fail(f"image words valued in {lo:#x}..{hi:#x} changed: {[hex(a) for a in near]}")
+    reads = pc_reads(img)
+    bad = sorted((a, r) for a in near for r in reads.get(a, ()) if r not in S.APPEND_WINDOW_DECODES)
+    if bad:
+        fail(f"a PC-relative load reads a word valued in the window: {[(hex(a), hex(r)) for a, r in bad]}")
+    for k in range(0, len(img) - 3, 2):
+        h1, h2 = struct.unpack_from("<HH", img, k)
+        if (h1 & 0xFBF0) == 0xF2C0 and not h2 & 0x8000:
+            v = (h1 & 15) << 12 | (h1 >> 10 & 1) << 11 | (h2 >> 12 & 7) << 8 | h2 & 255
+            if lo >> 16 <= v <= (hi - 1) >> 16:
+                fail(f"movt #{v:#x} at {BASE + k:#x} may build an address in the window")
+
+
+def check_boot_check(img, S):
+    """P0 (1.7.1, architecture lesson 1): stock's boot check (BOOT_CHECK .. BOOT_CHECK_END) hangs (b .) when the M7 stack top
+    literal it reads is above its limit literal, or a pool is short (AXI pool < 4 KB left, shared pool < 16 KB, ext pool
+    < 1 MB); the watchdog then resets into the same check: a boot loop. Its bytes must be the reviewed ones (so are its
+    thresholds), the stack literal it reads must be one of the six we move, and our moved stack top must pass."""
+    def fail(what): raise SystemExit(f"stock boot check ({S.label}, P0): {what}")
+    lo, hi = S.BOOT_CHECK, S.BOOT_CHECK_END
+    if hashlib.sha256(img[lo - BASE:hi - BASE]).hexdigest() != S.BOOT_CHECK_SHA:
+        fail("its bytes changed (thresholds or the literals it compares)")
+    lim = S.BOOT_CHECK_SP_LIMIT
+    if not lo <= lim < hi or not any(lo <= a < hi for a in S.M7_SP_LITS):
+        fail("its limit literal or the stack literal it reads is not inside it (M7_SP_LITS)")
+    limit = struct.unpack_from("<I", img, lim - BASE)[0]
+    if not S.OUR_M7_STACK_TOP <= limit or not S.D2_SLICE_END <= limit:
+        fail(f"our stack top {S.OUR_M7_STACK_TOP:#x} / slice end {S.D2_SLICE_END:#x} is above its limit {limit:#x}")
+    if S.POOL_LEFT_INIT < 0x100000 + shared_define("M1_REGION_RESERVE") + synth_bytes():
+        fail("the ext pool cannot keep 1 MB after our reservation")
+
+
+def m7_stack_lits(S):
+    """P0: (stack-top literals, heap-end / stack-bottom literals), each sorted: the table's whole-image sets."""
+    return tuple(sorted(S.M7_SP_LITS)), tuple(sorted(tuple(S.M7_HEAP_END_LITS) + tuple(S.M7_STACK_BOTTOM_LITS)))
+
+
+def m7_stack_move(img, patch):
+    """P0 (1.7.1, docs/plan-171-port.md D1): stock's M7 stack moved up into 1.6.8's slice. Move the stack top (6 literals:
+    the vector, the reset handler's 3, the audio loop's DMA bound, the boot check) and the heap end / stack bottom (6: the
+    heap init, free's range check, malloc, the reset handler's stack limit, the audio loop's canary, main's sentinel) down
+    together by the same amount, so the stack keeps its size (16 KB) and the heap gives up the difference. All twelve words
+    or none: each patch names its original bytes, and the build refuses unless each old value occurs exactly six times
+    (aligned at exactly the table's addresses, and six times in the raw bytes: no unaligned copy), the stock code that
+    reads them is the reviewed code (shas), both new values are 8 aligned with the heap size staying 0 mod 16 as stock,
+    new heap end < new stack top <= RAMCHK_AXI < RAMCHK_AXI_END == D2_SLICE < D2_SLICE_END, and no other stock word points
+    into [new heap end, old heap end) (it becomes stack) or into [new stack top, D2_SLICE_END) (ours) but the reviewed ones.
+    The reset handler switches to the PSP if 0x08040518 and 0x0804051C differ: all six get one value."""
+    def fail(what): raise SystemExit(f"M7 stack move ({S.label}, P0): {what}")
+    old_sp, old_he, new_sp, new_he = S.M7_STACK_TOP, S.M7_HEAP_END, S.OUR_M7_STACK_TOP, S.OUR_M7_HEAP_END
+    sp_lits, he_lits = m7_stack_lits(S)
+    words = struct.unpack_from(f"<{len(img) // 4}I", img)
+    for v, lits, what in ((old_sp, sp_lits, "stack top"), (old_he, he_lits, "heap end / stack bottom")):
+        found = tuple(BASE + 4 * i for i, w in enumerate(words) if w == v)
+        if len(lits) != 6 or found != lits or bytes(img).count(struct.pack("<I", v)) != 6:
+            fail(f"the {what} {v:#x} is held by {[hex(a) for a in found]}, not exactly the table's six")
+    for n in ("STACK_CANARY", "STACK_SENTINEL", "HEAP_FREE", "HEAP_MALLOC"):    # the stock code that reads them
+        lo, hi = getattr(S, n), getattr(S, n + "_END")
+        if hashlib.sha256(img[lo - BASE:hi - BASE]).hexdigest() != getattr(S, n + "_SHA"):
+            fail(f"stock's {n} {lo:#x}..{hi:#x} changed: re-review what it does with the stack bottom / heap end")
+    if new_sp & 7 or new_he & 7 or old_sp - new_sp != old_he - new_he or not new_sp < old_sp \
+            or (new_he - S.M7_HEAP_START) % 16 != (old_he - S.M7_HEAP_START) % 16:
+        fail(f"{new_he:#x}..{new_sp:#x} is not the stock stack {old_he:#x}..{old_sp:#x} moved down, 8 aligned, heap size mod 16 kept")
+    if not (new_he < new_sp <= S.RAMCHK_AXI < S.RAMCHK_AXI_END == S.D2_SLICE < S.D2_SLICE_END):
+        fail("not heap end < stack top <= RAMCHK_AXI < slice < slice end")
+    if any(new_he <= w < old_he for w in words):
+        fail(f"a stock word points into {new_he:#x}..{old_he:#x}, which becomes stack")
+    ours = tuple(BASE + 4 * i for i, w in enumerate(words) if new_sp <= w < S.D2_SLICE_END)
+    if ours != tuple(sorted(set(sp_lits) | set(S.OUR_RAM_WORDS))):
+        fail(f"stock words pointing into {new_sp:#x}..{S.D2_SLICE_END:#x} are {[hex(a) for a in ours]}, not M7_SP_LITS + OUR_RAM_WORDS")
+    for a in sp_lits:
+        patch(a, struct.pack("<I", new_sp), struct.pack("<I", old_sp), f"M7 stack move (P0): stack top {old_sp:#x} -> {new_sp:#x}")
+    for a in he_lits:
+        patch(a, struct.pack("<I", new_he), struct.pack("<I", old_he),
+              f"M7 stack move (P0): heap end / stack bottom {old_he:#x} -> {new_he:#x}")
+
+
+def check_stack_moved(img, S):
+    """P0: after the build, the twelve words hold the new values (in stock's bytes only they: our own code may hold them too),
+    and neither old value is left anywhere in the image (also not in our code: C that still used stock's stack bounds would
+    show here), so the move is all or none even if a later patch touched one of them."""
+    sp_lits, he_lits = m7_stack_lits(S)
+    words = struct.unpack_from(f"<{len(img) // 4}I", img)
+    def ours(a): return any(lo <= a < hi for lo, hi in GUARD_WINDOWS)          # our blocks inside stock's zero gap
+    def at(v, end=len(words)):
+        return tuple(BASE + 4 * i for i, w in enumerate(words[:end]) if w == v and (end == len(words) or not ours(BASE + 4 * i)))
+    stock = S.size // 4
+    if at(S.OUR_M7_STACK_TOP, stock) != sp_lits or at(S.OUR_M7_HEAP_END, stock) != he_lits or at(S.M7_STACK_TOP) \
+            or at(S.M7_HEAP_END) or len({words[(a - BASE) // 4] for a in sp_lits}) != 1:
+        raise SystemExit(f"M7 stack move ({S.label}, P0): the image does not hold the moved stack top / heap end at exactly "
+                         f"the twelve literals: new top at {[hex(a) for a in at(S.OUR_M7_STACK_TOP, stock)]}, new end at "
+                         f"{[hex(a) for a in at(S.OUR_M7_HEAP_END, stock)]}, old top at {[hex(a) for a in at(S.M7_STACK_TOP)]}, "
+                         f"old end at {[hex(a) for a in at(S.M7_HEAP_END)]}")
 
 
 def check_sites(img, S):
@@ -1133,6 +1400,16 @@ def build(base_img, out):
             window = (S.M7_DSP, S.M7_DSP_LIMIT)
     check_ctrl_placement(S, window if synth else None)    # core entries (+ the window read above under its group)
     check_slice_assumptions(base_img, S)
+    if "layout" in SETTINGS:                               # P0 (1.7.1): the packed layout, the append window
+        check_layout(S, globals())
+        check_append_window(base_img, S)
+    if SETTINGS.get("m7_stack_move"):                      # P0 (1.7.1): stock's boot check must pass our moved stack top
+        check_boot_check(base_img, S)
+    for lo, hi in BANK1_SLOTS:                             # our places in stock's M7 zero gap
+        if any(base_img[lo - BASE:hi - BASE]):
+            raise SystemExit(f"our M7 slot {lo:#x}..{hi:#x} is not all zero in the base image")
+    global GUARD_WINDOWS
+    GUARD_WINDOWS = tuple(BANK1_SLOTS) + ((window,) if synth else ())
     check_sites(base_img, S)
     out.mkdir(parents=True, exist_ok=False)
     img = bytearray(base_img)
@@ -1142,7 +1419,10 @@ def build(base_img, out):
     def patch(addr, new, expect, why, site=False):
         if (len(new) <= 8 or site) and site_disabled(why):   # bisect build: leave stock's site alone
             skipped.append((addr, why)); return
+        flash_guard(addr, len(new), expect, why)
         o = addr - BASE
+        if o > len(img):
+            raise SystemExit(f"{why}: {addr:#x} is past the image's end {BASE + len(img):#x} (extend first)")
         old = bytes(img[o:o + len(new)])
         if expect is not None and old != expect:
             raise SystemExit(f"{why}: original bytes at {addr:#x} are {old.hex()}, expected {expect.hex()}")
@@ -1151,6 +1431,7 @@ def build(base_img, out):
 
     def extend(to, why):
         """Grow the image with erased (0xFF) flash up to `to`."""
+        flash_guard(BASE + len(img), max(0, to - (BASE + len(img))), None, why)
         pad = b"\xff" * (to - (BASE + len(img)))
         writes.append(dict(address=BASE + len(img), size=len(pad), original_hex="", replacement_hex=pad.hex(), purpose=why))
         img.extend(pad)
@@ -1158,21 +1439,27 @@ def build(base_img, out):
     def sources(elf):
         return [HERE / src for src, e, gs in SOURCES if e == elf and (not gs or any(inc(g) for g in gs))]
 
-    # --- M7 heap: left at stock since v3.16 (our slice is in D2 SRAM2 on 1.6.1, AXI on 1.6.8)
-    for a in S.M7_HEAP_END_LITS:
-        if img[a - BASE:a - BASE + 4] != struct.pack("<I", S.M7_HEAP_END):
-            raise SystemExit(f"heap literal at {a:#x} is not stock")
+    # --- M7 heap: left at stock since v3.16 (our slice is in D2 SRAM2 on 1.6.1, AXI on 1.6.8); P0 (1.7.1): stack and heap
+    # end moved down together (stock's stack moved up into 1.6.8's slice)
+    if SETTINGS.get("m7_stack_move"):
+        m7_stack_move(base_img, patch)
+    else:
+        for a in S.M7_HEAP_END_LITS:
+            if img[a - BASE:a - BASE + 4] != struct.pack("<I", S.M7_HEAP_END):
+                raise SystemExit(f"heap literal at {a:#x} is not stock")
 
     # --- M7: compile, place, trampolines, entry patches
     m7_elf = compile_elf(sources("m7"), "cortex_m7", HERE / "m7.ld", out / "m7.elf", M7_CODE, M7_LIMIT)
     va, code7, s7 = elf_load(m7_elf, M7_CODE, M7_LIMIT)
     if va != M7_CODE or M7_CODE + len(code7) > M7_LIMIT:
         raise SystemExit(f"M7 code placement {va:#x}+{len(code7)} outside our slice")
-    if any(base_img[M7_TRAMP - BASE:M7_LIMIT - BASE]):
-        raise SystemExit("our M7 slice is not all zero in the base image")
+    if M7_APPEND_END is not None:                     # P0 (1.7.1): the M7 code and the input hook start the append area
+        if BASE + S.size > S.APPEND_FROM:
+            raise SystemExit("base image already reaches our append area")
+        extend(M7_APPEND_END, "M7 block (P0): extend image with erased (0xFF) flash for our M7 code (bank 2)")
     tramps = b""
     with S.group("trace"):
-        for name, site_name, displaced, setup in M7_HOOKS:
+        for name, site_name, displaced, setup in (M7_HOOKS if inc("trace") else ()):   # only when plan() builds trace
             site, orig, resume = getattr(S, site_name), S.orig(site_name), getattr(S, site_name) + 4
             replays(site_name, displaced)
             t = M7_TRAMP + len(tramps)
@@ -1335,10 +1622,10 @@ def build(base_img, out):
     if inc("note0"):
         with S.group("note0"):
             tramps += note0_trampolines(base_img, patch, s7, M7_TRAMP + len(tramps))
-    if M7_TRAMP + len(tramps) > M7_CODE:
-        raise SystemExit("trampolines overrun into M7 code")
-    patch(M7_TRAMP, tramps, bytes(len(tramps)), "M1 diag: M7 trampolines")
-    patch(M7_CODE, code7, bytes(len(code7)), "M1 diag: M7 capture code")
+    if M7_TRAMP + len(tramps) > M7_TRAMP_LIMIT:
+        raise SystemExit("trampolines overrun into M7 code" if M7_TRAMP_LIMIT == M7_CODE else "trampolines overrun their slot")
+    patch(M7_TRAMP, tramps, blank(M7_TRAMP, len(tramps)), "M1 diag: M7 trampolines")
+    patch(M7_CODE, code7, blank(M7_CODE, len(code7)), "M1 diag: M7 capture code")
     sd, dsp_bytes = {}, 0
     if synth:
         with S.group(synth_g):
@@ -1352,7 +1639,7 @@ def build(base_img, out):
         raise SystemExit(f"M4 code placement {va4:#x}+{len(code4)} outside our slice")
     # Append: pad from stock's end to the end of our slice with 0xFF (erased
     # flash); the reversal check deletes this tail again.
-    stock_end = BASE + len(img)
+    stock_end = BASE + S.size                     # P0: not len(img) (1.7.1 extended it for the M7 block already)
     if stock_end > S.APPEND_FROM:
         raise SystemExit("base image already reaches our append area")
     extend(M4_LIMIT, "M1: extend image with erased (0xFF) flash for appended M4 code")
@@ -1375,7 +1662,8 @@ def build(base_img, out):
                 raise SystemExit(f"{S.M4_WD_SITE:#x}: not the expected bl to the heartbeat supervisor")
             patch(S.M4_WD_SITE, asm(f"bl {stub:#x}", S.M4_WD_SITE), orig,
                   "M4 watchdog profile: IRQ30 -> main_prof, then stock's heartbeat supervisor")
-    with S.group("bbox"):
+    if inc("bbox"):                            # P0: like every other group (always included on 1.6.x)
+      with S.group("bbox"):
         # Diagnostics dump (v3.22): our only card access, right after stock's own
         # project-file write, from the same task (FUN_0813032C -> FUN_08130958).
         dstub = (stub + len(sup) + 3) & ~3
@@ -1454,7 +1742,8 @@ def build(base_img, out):
     if synth:
         with S.group(synth_g):
             synth_bytes_ = synth_ui(base_img, img, patch, extend, sources, s4, out, inc)
-    with S.group("bbox"):
+    if inc("bbox"):
+      with S.group("bbox"):
         bl_check = asm(f"bl {S.M4_BL_TARGET:#x}", S.M4_BL_SITE)
         if bl_check != S.orig("M4_BL_SITE"):
             raise SystemExit("assembler disagrees with the original BL encoding")
@@ -1467,8 +1756,10 @@ def build(base_img, out):
     patch(S.VERSION_STR, DISPLAY.encode().ljust(8, b"\0"), S.orig("VERSION_STR"), f"Visible version label {DISPLAY}")
 
     # --- invariants
-    if len(img) > PROVEN_MAX_SIZE or BASE + len(img) > FORBIDDEN_FROM:
-        raise SystemExit(f"image of {len(img):#x} bytes exceeds the size proven on the device ({PROVEN_MAX_SIZE:#x})")
+    if SETTINGS.get("m7_stack_move"):
+        check_stack_moved(img, S)
+    if len(img) > proven_max(S.module) or BASE + len(img) > FORBIDDEN_FROM:
+        raise SystemExit(f"image of {len(img):#x} bytes exceeds the size proven on the device ({proven_max(S.module):#x})")
     if len(img) % 4:
         raise SystemExit("image not word aligned (a misaligned image fails to program)")
     if any(w["address"] + w["size"] > FORBIDDEN_FROM for w in writes):
@@ -1484,7 +1775,7 @@ def build(base_img, out):
         raise SystemExit("reversal does not reproduce the stock base")
     # build.py read only what GROUP_NAMES declares for each group (plan() refuses from those lists)
     for g, names in S.read.items():
-        extra = sorted(names - set(GROUP_NAMES[g]))
+        extra = sorted(names - set(GROUP_NAMES[g]) - (set(SETTINGS.get("core_names", ())) if g == "core" else set()))
         if extra:
             raise SystemExit(f"build.py read {extra} while building {g}: add them to GROUP_NAMES[{g!r}]")
 
@@ -1520,7 +1811,9 @@ def build(base_img, out):
     if synth:
         print(f"  DSP code {dsp_bytes} B at {S.M7_DSP + DSP_TRAMP_BYTES:#x} (window to {S.M7_DSP_LIMIT:#x}); "
               f"synth UI {synth_bytes_} B at {SYNTH_CODE:#x}")
-    print(f"  image {len(img):#x} bytes (proven max {PROVEN_MAX_SIZE:#x}); {len(writes)} writes, reversal to stock verified")
+    pm = proven_max(S.module)
+    print(f"  image {len(img):#x} bytes (proven max {pm:#x}" + (f", {pm - len(img)} B left" if pm != PROVEN_MAX_SIZE else "")
+          + f"); {len(writes)} writes, reversal to stock verified")
     return img, man
 
 
@@ -1581,9 +1874,16 @@ def clean_start(base_img, patch, hold):
            for a in (S.CTRL_STARTUP_SITE, S.CTRL_STARTUP_SITE + 2)]
     if tuple(lit) != S.CTRL_STARTUP_LITS:
         raise SystemExit("clean start: unexpected literals at the M7 startup site")
+    sp = S.OUR_M7_STACK_TOP if SETTINGS.get("m7_stack_move") else S.M7_STACK_TOP   # the stack the stub pushes its frame on
+    if any(lo < sp for lo, hi in clean_ranges(S)):           # P0 review: never zero our own saved registers
+        raise SystemExit(f"clean start: a range starts below the M7 stack top {sp:#x} (the stub's frame would be zeroed)")
     src = "push.w {r0-r12, lr}; movs r1, #0; "
+    strd = SETTINGS.get("clean_strd")                        # P0 (1.7.1, lesson 3): whole 64-bit AXI ECC words
     for k, (lo, hi) in enumerate(clean_ranges(S)):
-        src += f"ldr r0, ={lo:#x}; ldr r2, ={hi:#x}; clr{k}: str r1, [r0], #4; cmp r0, r2; blo clr{k}; "
+        if strd and (lo | hi) & 7:
+            raise SystemExit(f"clean start: {lo:#x}..{hi:#x} is not 8-byte aligned (clean_strd)")
+        store = "strd r1, r1, [r0], #8" if strd else "str r1, [r0], #4"
+        src += f"ldr r0, ={lo:#x}; ldr r2, ={hi:#x}; clr{k}: {store}; cmp r0, r2; blo clr{k}; "
     if hold:
         if not any(lo <= CTRL_STATE and CTRL_STATE + 32 <= hi for lo, hi in clean_ranges(S)):   # 1.6.1: in D2, as before
             src += f"ldr r0, ={CTRL_STATE:#x}; movs r2, #8; zst: str r1, [r0], #4; subs r2, #1; bne zst; movs r1, #0; "
@@ -1593,9 +1893,9 @@ def clean_start(base_img, patch, hold):
     src += (f"dsb; pop.w {{r0-r12, lr}}; ldr r0, ={lit[0]:#x}; ldr r1, ={lit[1]:#x}; "      # the two displaced literal loads
             f"push {{r0, r1}}; ldr r0, ={(S.CTRL_STARTUP_SITE + 4) | 1:#x}; str r0, [sp, #4]; pop {{r0, pc}}")
     startup = asm(src, CTRL_STARTUP)
-    if CTRL_STARTUP + len(startup) > CTRL_STARTUP + 0x100:
+    if CTRL_STARTUP + len(startup) > CTRL_STARTUP_LIMIT:
         raise SystemExit("clean start: the M7 startup stub overruns its 0x100 B slot")
-    patch(CTRL_STARTUP, startup, bytes(len(startup)),
+    patch(CTRL_STARTUP, startup, blank(CTRL_STARTUP, len(startup)),
           "Clean start (BE4.47): M7 startup zeroes our RAM" + (", then the hold shortcuts' state line" if hold else ""))
     patch(S.CTRL_STARTUP_SITE, asm(f"b.w {CTRL_STARTUP:#x}", S.CTRL_STARTUP_SITE), S.orig("CTRL_STARTUP_SITE"),
           "Clean start (BE4.47): M7 startup -> our RAM zeroed")
@@ -1612,9 +1912,9 @@ def hold_shortcuts(base_img, img, patch, extend, sources, s4, out):
             raise SystemExit(f"{path.name}: unresolved template symbol")
         return asm(src, addr)
     code = template(HERE / "m7_controls_input.s", CTRL_INPUT)
-    if CTRL_INPUT + len(code) > CTRL_STARTUP:
+    if CTRL_INPUT + len(code) > CTRL_INPUT_LIMIT:
         raise SystemExit("controls input code overruns its slice")
-    patch(CTRL_INPUT, code, bytes(len(code)), "Hold shortcuts (Lab K16): M7 pad input hook")
+    patch(CTRL_INPUT, code, blank(CTRL_INPUT, len(code)), "Hold shortcuts (Lab K16): M7 pad input hook")
     patch(S.CTRL_INPUT_SITE, asm(f"b.w {CTRL_INPUT:#x}", S.CTRL_INPUT_SITE), S.orig("CTRL_INPUT_SITE"),
           "Hold shortcuts (Lab K16): pad receiver -> input hook")
     # (BE4.47: the M7 startup stub, which also inits CTRL_STATE, is core now: clean_start below)

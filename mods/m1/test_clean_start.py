@@ -39,7 +39,9 @@ PROJ, BNT = r"\Projects\DUNGEONS\project.xml", r"\Projects\DUNGEONS\curves.bnt"
 DUNGEONS = Path(os.environ.get("BE_DUNGEONS_BNT", str(HERE / "logs" / "be446_DUNGEONS_curves.bnt")))
 STR = 0x24070400                                      # harness strings (AXI above the slice)  # addr-ok: harness
 SYNTHS = "analog" not in T.OMITTED and "analog" not in T.OFF
-OUR_CODE = [(S.M7_TRAMP, S.M7_LIMIT), (0x08100000 + 0xB7000, 0x08200000)]   # M7 slice, the appended M4 blocks  # addr-ok: harness
+STEP = "step.doc_begin" in SYM4                       # the per-step code (the sidecar load) is in this image
+REGION_OURS = "poly_cap" not in T.OMITTED             # the M7 takes (and zeroes) the Region (m7_polyat.c region())
+SYNTH_OURS = not {"analog", "drums"} <= T.OMITTED     # ... and the synth area with it
 
 
 def _rig():
@@ -154,8 +156,10 @@ class Board:
             for a in (M4H + 16, M4H + 24, LOADREQ + 8):
                 mem[a - INTERNAL[0]:a - INTERNAL[0] + 4] = bytes(4)
         st["internal"] = bytes(mem)
-        st["region"] = bytes(u.mem_read(REGION, REGION_USED))
-        st["synth"] = bytes(u.mem_read(SYNTH, SYNTH_BYTES))
+        if REGION_OURS:                              # P0 (1.7.1, no poly cap): stock's SDRAM, nothing of ours there
+            st["region"] = bytes(u.mem_read(REGION, REGION_USED))
+        if SYNTH_OURS:
+            st["synth"] = bytes(u.mem_read(SYNTH, SYNTH_BYTES))
         st["ui_cursor"] = r32(u, S.UI_BUMP_CUR)
         buf, n = r32(u, M4H + 12), r32(u, M4H + 16)
         st["log"] = bytes(u.mem_read(buf, n)) if UI[0] <= buf < UI[1] and n <= BUF else ("buffer", buf, n)
@@ -190,7 +194,7 @@ def session(long=True):
     b = Board()
     b.reset(decay=lambda d: bytes(len(d)), fill=lambda n: bytes(n))
     b.boot()
-    if DUNGEONS.exists():
+    if DUNGEONS.exists() and STEP:
         b.load_dungeons()
     for k, ms in enumerate((5000, 9000, 20000)):
         b.press(k, ms)
@@ -224,7 +228,7 @@ class StartupStub(unittest.TestCase):
         below, above = INTERNAL[0] - 0x100, INTERNAL[1]
         u.mem_write(below, bytes([0x3C]) * 0x100); u.mem_write(above, bytes([0x3C]) * 0x100)
         writes = []
-        h = u.hook_add(UC_HOOK_MEM_WRITE, lambda uc, k, a, n, v, _: writes.append((a, n)))
+        h = u.hook_add(UC_HOOK_MEM_WRITE, lambda uc, k, a, n, v, _: writes.append((a, n, uc.reg_read(UC_ARM_REG_PC))))
         u.ctl_flush_tb()
         b.reset()
         u.hook_del(h)
@@ -236,9 +240,26 @@ class StartupStub(unittest.TestCase):
         self.assertEqual(bytes(ram), bytes(len(ram)), "all of our internal RAM zero")
         self.assertEqual(bytes(u.mem_read(below, 0x100)), bytes([0x3C]) * 0x100, "stock's RAM below untouched")
         self.assertEqual(bytes(u.mem_read(above, 0x100)), bytes([0x3C]) * 0x100, "and above")
-        stray = sorted({hex(a) for a, n in writes
+        stray = sorted({hex(a) for a, n, pc in writes
                         if not (INTERNAL[0] <= a < INTERNAL[1] or T.STACK - 0x100 <= a < T.STACK)})
         self.assertEqual(stray, [], "it writes our RAM and its own stack frame only")
+        # P0 (1.7.1, BASE_SETTINGS clean_strd; typed here): the zeroing stores whole 8-byte AXI ECC words (strd, 8 aligned);
+        # 1.6.x keeps its 4-byte str stub byte for byte
+        strd = {"stock_161": False, "stock_168": False, "stock_171": True}[S.module]
+        self.assertEqual(bool(T.SETTINGS.get("clean_strd")), strd)
+        per_pc = {}
+        for a, n, pc in writes:
+            if INTERNAL[0] <= a < INTERNAL[1]:
+                per_pc.setdefault(pc, []).append((a, n))
+        loop = max(per_pc.values(), key=len)                  # the zeroing loop's store
+        ranges = T.B.clean_ranges(S)
+        self.assertEqual(sum(n for a, n in loop), sum(hi - lo for lo, hi in ranges), "the loop covers the clean ranges once")
+        if strd:
+            self.assertTrue(all(lo % 8 == 0 and hi % 8 == 0 for lo, hi in ranges))
+            pairs = list(zip(loop[0::2], loop[1::2]))           # unicorn: one strd = two 4-byte writes from one pc
+            self.assertTrue(all(x[1] == y[1] == 4 and x[0] % 8 == 0 and y[0] == x[0] + 4 for x, y in pairs), "strd: whole 8-byte words")
+        else:
+            self.assertTrue(all(n == 4 for a, n in loop), "str: 4-byte stores (1.6.x)")
 
 
 class CleanBoot(unittest.TestCase):
@@ -256,7 +277,7 @@ class CleanBoot(unittest.TestCase):
         """(a) a previous session's state (DUNGEONS loaded, presses, a save, ten minutes): valid magic words throughout."""
         b = session()
         self.assertEqual(r32(b.u, M4H), T.MAGIC, "the session's black box is up")
-        if DUNGEONS.exists():
+        if DUNGEONS.exists() and STEP:
             self.assertEqual(r32(b.u, D2 + 0x1E80 + 20), 4, "DUNGEONS' sidecar read (status ok)")
         b.reset()
         self.check(b, "after a full session")
@@ -314,7 +335,7 @@ class ResetLoop(unittest.TestCase):
         old_pool = r32(b.u, CURVES + 8)
         b.reset()
         b.stock_alloc(0x150000)                      # stock's boot-time objects, over where the last run's pool was
-        if DUNGEONS.exists():
+        if DUNGEONS.exists() and STEP:
             self.assertTrue(b.stock_objects[0][0] <= old_pool < b.stock_objects[0][0] + 0x150000 or not old_pool)
             b.load_dungeons()
         self.assertEqual(b.stock_intact(), [], "the sidecar was not decoded into stock's objects")
@@ -415,6 +436,8 @@ class BootOrder(unittest.TestCase):
     def test_a_project_loaded_before_the_first_pass_stays_in_effect(self):
         if not DUNGEONS.exists():
             self.skipTest("no DUNGEONS sidecar")
+        if not STEP:
+            self.skipTest("the per-step code (sidecar load) is not in this image")
         want = DUNGEONS.read_bytes()
         b = session()
         b.reset()
@@ -428,6 +451,7 @@ class BootOrder(unittest.TestCase):
         self.assertIn(b"MODS", _trailer(want))
 
 
+@unittest.skipUnless(REGION_OURS, "the poly cap (the Region's take) is not in this image")
 class TakeOrder(unittest.TestCase):
     """Review rev1 3 / rev2 6: the M4 reads the Region's stats (counters) and writes the synth area (ready) only after
     SYNTH_TAKE, which the M7 publishes after it zeroed both: until this review SYNTH_TAKE went out inside the
@@ -462,6 +486,7 @@ class TakeOrder(unittest.TestCase):
         self.assertIn(b"curves started=", b.fs[SAVES][b.fs[SAVES].rindex(b"# saved:"):], "and once taken, they are")
 
 
+@unittest.skipUnless(SYNTHS, "Analog not in this image (the reading is Analog's)")
 class OscillatorPool(unittest.TestCase):
     """Review rev1 1 (S): Analog's per-oscillator state lives in stock's Wavetable oscillators (+0x10C..+0x1CC), which
     stock's oscillator ctor leaves as the memory held it; it starts zeroed on every boot only because WT_ROOT_CTOR takes

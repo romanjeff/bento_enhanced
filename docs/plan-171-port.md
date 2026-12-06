@@ -69,6 +69,53 @@ overlap (30/30); their build cuts the M7 heap by 36 KB and runs (evidence for ou
 - **P4 synth engine + drums on 1.7.1**, then the black box (lean, last; stock now has ECC counters and plugin crash
   attribution).
 
+## P0 as built (2026-12-05: core + black box + trace on 1.7.1; 1.6.x byte-identical)
+Decisions (Claude for Jeff; they override the review designs in evidence/171/p0):
+- **D1 stack/heap shift 0xF40** (not 0xF48): SP `0x2404EA88 -> 0x2404DB48`, heap end / stack bottom
+  `0x2404AA88 -> 0x24049B48` (heap 0x290A0, 0 mod 16 as stock; the bottom keeps stock's 32 B line phase, so main's four
+  0xDEADBEEF all land: test_slice). RAMCHK axi `0x2404DB48..0x2404DB80` (56 B), slice `0x2404DB80..0x24050000`.
+  `build.py m7_stack_move`: all twelve literals or none (each old value exactly 6 times aligned and raw, at the table's
+  addresses; the reading code's shas; no other stock word into the freed heap tail or our RAM); `check_stack_moved`
+  after the build (neither old value left anywhere, also not in our code).
+- **D2 placement**: trampolines `0x080D8400` and the clean-start stub `0x080D8800` stay in bank 1 (the stub runs before
+  stock's MPU setup; poly AT's T3 branch reaches 1 MB); window A `0x080D8900..0x080E0000` for the hot DSP later; the M7 C
+  code and the input hook start the bank-2 run at APPEND_FROM `0x081C5A00`, then the M4 blocks, DSP cold to the ceiling
+  `0x081DFE98` (`proven_max` 0x19FE98 on 1.7.1 only). Flash guard on every write (`flash_guard`).
+- **D3** the stub zeroes `0x2404DB48..0x24050000` with `strd` (`clean_strd`); 1.6.x keeps its `str` stub.
+- **D4** groups: core + bbox + trace (trace default-on as on 1.6.8; stall, irq30 off); version 5.00; m7_flags NOTES_ABOVE_127 + PLAY_COUNT_WRAP (inert); m4_flags `-mstrict-align` only.
+- **D5** `m4_diag.c` static asserts: RAMCHK top/axi non-empty (a drums build on 1.7.1 fails to compile until it makes
+  room; checked: the assert fires with the 1.7.1 header).
+- **D6** new names (facts.py NEW, status "new" in stock_171 only, with fingerprints): M7_SP_LITS, OUR_M7_STACK_TOP / _HEAP_END,
+  BOOT_CHECK*, STACK_CANARY* (entry 0x08091E40), STACK_SENTINEL*, HEAP_FREE* (entry 0x080AB60C), HEAP_MALLOC*,
+  APPEND_WINDOW_WORDS / _DECODES, OUR_RAM_DECODES, the literal readers. Tests decide by BASE_SETTINGS, not S.has().
+
+Also: the M4 no longer reads the Region when the poly cap is not built (`BE_NO_POLY_CAP`: P0 printed the last run's
+SDRAM as curve stats; no 1.6.x default image changes). Image: 0x18F900 B (66,968 B under the ceiling), M7 code 2,990 B,
+black box 19,228 B, 27 writes (23 + the four trace sites), trampolines 152 B at 0x080D8400. Tests: test_layout (new), test_slice StackHeapShift (new), the core suites base-aware,
+`tools/test_build_identity.py` (1.6.8 default / drums, 1.6.1).
+
+trace (reviewed 2026-12-05, each value re-measured by a skeptic; facts.py REVIEWED): H_INPUT_SITE `0x0805B420`
+(push.w {r4-r9,lr}), H_SEND_SITE `0x080678A8` (inside msg_send 0x080678A0), H_RING_SITE `0x08085C60`, H_CONSUME_SITE
+`0x08067840`; each function is 1.6.8's apart from branch targets (H_INPUT: also engine field offsets, key bound
+0x1F2 -> 0x21A and new 0x214/0x215 cases, none read by h_input); no branch targets site + 2 / + 4. Built image checked
+(scratch vtrace.py): each site's b.w decodes to its trampoline in bank 1 and re-encodes to the same bytes, the
+trampoline calls its h_* in bank 2, replays the stock 4 bytes and resumes at site + 4. With m7_stack_move build.py
+passes `-DBE_M7_STACK_MOVED`, and diag_shared.h refuses to compile without OUR_M7_STACK_TOP / OUR_M7_HEAP_END (so
+diag_sp / the heap walk cannot fall back to stock's bounds silently; checked: the #error fires without them).
+
+Open after P0:
+- trace notes for later groups: H_SEND's 147 callers are 144 bl + 3 b.w tail calls (h_send logs the outer caller
+  through those, as on 1.6.8); the audio loop gained an ungated bl 0x08091820 at 0x08091EF2 before MSG_PUMP (its
+  sub-callees not followed: I; matters for stall); the pad receiver posts a new 0xAB event (not traced); the pad
+  receiver's engine pointer is at +0x8d0 (1.6.8 +0x8c8), hub object 0x2401C940. ENGINE_CTOR / test_analog OD7 need
+  H_INPUT's new key table 0x952B and bound 0x21A (outside P0).
+- Device: the first 1.7.1 boot (bank-1 stub, moved stack) with a recovery image ready; MR3 before any release (the
+  heap is 3,904 B smaller; v3.15's SPACED failure followed a 2.4 KB cut).
+- Core reads entries the generator accepted without a person's review (matcher exact / moved, e.g. FS_*, UWTICK,
+  UI_BUMP_*, M4_TICK_MS, M7_HEAP_FREELIST, XHEAP_*): review them before the first device build.
+- P1: poly AT's bcond_w from POLY_SITE reaches bank 1 only (the trampolines are there); check_dsp_assumptions needs a
+  per-base alignment for window A (0x080D8900 is not 4 KB aligned).
+
 ## Plugins
 Prototypes (SDK work copy `bento_mods\plugin SDK\work\`, all pass `mpsdk test`/`build`, each independently reviewed;
 CPU is emulated instr/sample against a 500-cycle budget, pending device CPI):

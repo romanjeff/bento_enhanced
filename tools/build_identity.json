@@ -1,0 +1,8 @@
+{
+  "_comment": "P0 (docs/plan-171-port.md): images that must stay byte-identical while the 1.7.1 port changes build.py. tools/test_build_identity.py builds the working tree for each and compares. The 1.6.8 default is release 4.47 (tools/release_hashes.json); the drums and 1.6.1 images are pinned at the commit named (re-pin deliberately, with the reason, when their code changes). Kept apart from release_hashes.json, which the web patcher and test_native_props read.",
+  "builds": [
+    {"name": "1.6.8 default", "stock": "stock-1.6.8", "env": {}, "sha256": "538cf2187c439bb0e9db7091314bb9660febd2ded6b39bda0ec1cf890ddaf294", "pinned_at": "release 4.47"},
+    {"name": "1.6.8 drums", "stock": "stock-1.6.8", "env": {"BE_ENABLE": "drums"}, "sha256": "4df2ebc15dbc0a6ee653f616ad8f8beeb073739a7fad009eb857510a48e2d7a1", "pinned_at": "5ef2f1d"},
+    {"name": "1.6.1 default", "stock": "stock-1.6.1", "env": {}, "sha256": "8ce133de794cdadcd31f880ce01563efe08f89eb86df83ad412c008767f839ac", "pinned_at": "5ef2f1d"}
+  ]
+}

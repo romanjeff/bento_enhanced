@@ -20,6 +20,8 @@ Every entry gets the mapped value, `was` (its value in <from>) and `status`:
     absent     settled by a person: the entry does not exist on the new base (REVIEWED absent=True;
                no value, not in the C header; e.g. 1.6.1's D2 RAMCHK blocks on 1.6.8)
     ours       our own placement / ids, as in <from>
+    new        settled by a person: an entry <from> does not have (facts.py NEW, with its kind; P0 of 1.7.1: the
+               M7 stack move's literals and the stock code it relies on), checked against the new image like REVIEWED
 
 and REVIEW="why" on anything that is not exact, not moved with high confidence and not a verified
 fact without caveats. Beyond the matcher, every entry without REVIEW is cross-checked between the
@@ -262,6 +264,8 @@ class Gen:
                 self.const(name, s)
             elif k == "ours":
                 self.emit(name, s, s.value, "ours", "our placement: confirm it is still free on this base")
+        for name, r in getattr(F, "NEW", {}).items():
+            self.new_entry(name, r)
         for name, why in getattr(F, "HINTS", {}).items():
             e = self.out.get(name)
             if e is None:
@@ -275,6 +279,8 @@ class Gen:
         absent=True (value None): the entry does not exist on the new base (status "absent").
         note=...: replaces the old base's note (when it no longer describes the new value)."""
         note = (r["note"] if "note" in r else s.note)
+        if "note" not in r and getattr(self.facts, "STRIP_OLD_EVIDENCE", False):   # the old base's evidence names its addresses
+            note = re.split(r"\s*\[(?:reviewed|verified|key range rule)\b", note or "")[0].strip()   # (evidence may nest [])
         note = (note + " " if note else "") + f"[reviewed: {r.get('evidence', '?')}]"
         if r.get("absent"):
             if r.get("value") is not None:
@@ -287,6 +293,21 @@ class Gen:
         elif orig is not None and self.nb(value, len(orig)) != orig:
             why = f"REVIEWED orig {orig.hex()} is not what the image holds ({self.nb(value, len(orig)).hex()})"
         self.emit(name, s, value, "reviewed", why, orig, note=note)
+
+    def new_entry(self, name, r):
+        """facts.py NEW: an entry the old table does not have (status "new"), checked against the new image as a REVIEWED
+        one is (orig at a patch site; a NAME_SHA const in derived())."""
+        if name in self.old.syms:
+            raise SystemExit(f"facts.py NEW {name}: {self.old.module} has it; review it in REVIEWED instead")
+        if r.get("kind") not in bases.KINDS:
+            raise SystemExit(f"facts.py NEW {name}: kind {r.get('kind')!r} is not one of {bases.KINDS}")
+        if r.get("value") is None:
+            raise SystemExit(f"facts.py NEW {name}: a new entry needs a value")
+        note = (r["note"] + " " if r.get("note") else "") + f"[new on this base: {r.get('evidence', '?')}]"
+        orig, why = (bytes.fromhex(r["orig"]) if r.get("orig") else None), None
+        if orig is not None and self.nb(r["value"], len(orig)) != orig:
+            why = f"NEW orig {orig.hex()} is not what the image holds ({self.nb(r['value'], len(orig)).hex()})"
+        self.out[name] = dict(kind=r["kind"], value=r["value"], orig=orig, note=note, was=None, status="new", review=why)
 
     def const(self, name, s):
         o = self.out
@@ -342,6 +363,22 @@ class Gen:
                 e["status"] = "changed"
             elif e["status"] == "moved":
                 self.verified(e, f"each holds {ram}")
+        # P0 (1.7.1): the stack-top literals (NEW) and the heap-end literals: each the whole-image set of its value
+        for name, ram in (("M7_SP_LITS", ("M7_STACK_TOP",)), ("M7_HEAP_END_LITS", ("M7_HEAP_END", "M7_STACK_BOTTOM_LITS"))):
+            e = o.get(name)
+            if e is None or e["value"] is None or o[ram[0]]["value"] is None or e["status"] not in ("new", "reviewed"):
+                continue
+            want = tuple(sorted(tuple(e["value"]) + (tuple(o[ram[1]]["value"] or ()) if len(ram) > 1 else ())))
+            if lits(o[ram[0]]["value"]) != want:
+                add_review(e, f"the new image's literals of {ram[0]} are {[hex(x) for x in lits(o[ram[0]]['value'])]}")
+        # a NAME_SHA const with NAME / NAME_END entries (P0 NEW: BOOT_CHECK_SHA, STACK_CANARY_SHA, ..): the code it fingerprints
+        for name, e in o.items():
+            lo_n, hi_n = name[:-4], name[:-4] + "_END"
+            if not (name.endswith("_SHA") and e["kind"] == "const" and isinstance(e["value"], str) and lo_n in o and hi_n in o):
+                continue
+            lo, hi = o[lo_n]["value"], o[hi_n]["value"]
+            if isinstance(lo, int) and isinstance(hi, int) and hashlib.sha256(N[lo - BASE:hi - BASE]).hexdigest() != e["value"]:
+                add_review(e, f"sha256 of {lo:#x}..{hi:#x} in the new image is not this value")
         e = o["CTRL_STARTUP_LITS"]
         site = o["CTRL_STARTUP_SITE"]["value"]
         if site is not None and e["value"] is not None:
@@ -392,7 +429,7 @@ class Gen:
         old_counts, new_counts = bases.word_counts(self.O), bases.word_counts(self.N)
         exp = EXPECTED.get(self.to)
         for name, e in self.out.items():
-            s = self.old.syms[name]
+            s = self.old.syms.get(name)                 # None: a NEW entry (no old value to compare with)
             if e["kind"] in bases.EXPECT_KINDS or name in bases.EXPECT_NAMES:
                 if exp is None:
                     add_review(e, f"expected_values.py has no record for {self.to}")
@@ -404,7 +441,7 @@ class Gen:
                 elif exp[name] != e["value"]:
                     add_review(e, f"expected_values.py has {exp[name]:#x}")
                 continue
-            if e["review"] or e["value"] is None or e["status"] in ("fact", "reviewed", "ours"):
+            if e["review"] or e["value"] is None or e["status"] in ("fact", "reviewed", "ours", "new"):
                 continue
             v, w = e["value"], s.value
             if not isinstance(v, int) or not isinstance(w, int):
@@ -445,7 +482,8 @@ class Gen:
              f'"""Stock Bento {version} main image: DRAFT drafted by tools/addrmap/gen_table.py from {src}.py.',
              "",
              "Every entry: the value mapped to this image, `was` (its value in the source table) and `status`",
-             "(exact / moved / inferred / changed / unmatched / fact / reviewed / absent / ours). REVIEW marks",
+             "(exact / moved / inferred / changed / unmatched / fact / reviewed / absent / ours"
+             + (" / new" if any(e["status"] == "new" for e in self.out.values()) else "") + "). REVIEW marks",
              "what a person has to check; build.py refuses to build a feature that uses a REVIEW entry (or an",
              "entry without a value) and leaves a disabled one out of the image, and any other reader gets an",
              "error on a REVIEW entry unless it loads the draft (allow_draft=True).",

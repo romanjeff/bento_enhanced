@@ -42,6 +42,26 @@ full set at a time; peak memory with 8 workers was under 2 GB.
 `--compare A.json B.json` checks two results files have the same test ids with the same outcomes (how the parallel
 runner was checked against the serial one).
 
+## 1.7.1 builds (P0) and the 1.6.x identity pin
+
+A 1.7.1 build (`build.py --base ~/bento/stock-1.7.1/bento1.bin`) holds core and the black box only (P0): its manifest
+leaves every other group out, so `run_suites` runs test_diag, test_slice, test_layout and test_clean_start (test_keys
+needs step since P0: its registry keys are step's). `--stock` finds `~/bento/stock-1.7.1/bento1.bin` by the manifest's
+`base_label`; on Windows pass it. The web patcher is 1.6.8's: `--changed` does not add test_web_patch on a 1.7.1 build
+(NOTE line), and `--web` on one is meaningless. `make_kit.py --test` builds 1.6.8 only.
+
+- `test_layout.py` (static, ~2 s, any build): where the build writes flash (inside the image, below the base's ceiling,
+  not the disk-mode image, stock's zero gap only in our windows, stock's bytes only at addresses the table names; on
+  1.7.1 the twelve stack-move literals exactly), every site branch lands in our code and is executable for the M7 (MPU),
+  and build.py's P0 guards refuse planted changes (flash guard, append window, boot check, stack move).
+- test_slice `StackHeapShift`: the image's own reset handler, heap (malloc until it fails, free's bounds, a half-moved
+  heap as the negative control), audio-loop canary, main's sentinel and stock's boot check (and a failing SP literal)
+  in the emulator, against the moved bounds; the clean-start stub's stores (`strd`, whole 8-byte words, on 1.7.1).
+- `python tools/test_build_identity.py [--stock-dir ~/bento]`: builds the working tree for each image in
+  `tools/build_identity.json` (1.6.8 default = release 4.47, 1.6.8 drums, 1.6.1) in a temporary folder and compares the
+  sha256 (~40 s, all at once). Run it after any change to build.py, the bases or the shared C; a byte-identical image
+  needs no firmware suite run on that image (below). Re-pin a hash only deliberately, with the commit and the reason.
+
 ## Affected suites (`--changed`)
 
 `tools/suite_map.py` maps changed paths to suites. It only decides the **expensive** suites (20 s or more serially:

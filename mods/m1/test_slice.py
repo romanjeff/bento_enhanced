@@ -14,6 +14,9 @@ Runs on any build (1.6.1 and 1.6.8). Uses test_diag.py's emulator and FatFS rig.
    (M7Cache): everything reaches the M4, and the M7 rereads the M4's lines it cached before the M4
    booted; with cleans (or invalidates) ignored, it does not.
 4. RAMCHK: no D2 block on 1.6.8; the build's slice check and its refusal of unported features.
+5. P0 (1.7.1, docs/plan-171-port.md): the M7 stack move (StackHeapShift): stock's stack moved up into 1.6.8's slice, so
+   the build moves its top and the heap end down together; the image's own reset, heap, canary, sentinel and boot check
+   run in the emulator against the moved bounds (base-agnostic: on 1.6.x the same checks hold with stock's bounds).
 """
 import struct, sys, unittest
 from pathlib import Path
@@ -25,13 +28,20 @@ S, D2, BASE, SENT, CH10, DIAG = D.S, D.D2, D.BASE, D.SENT, D.CH10, D.DIAG
 OMITTED, SYM7, SYM4, M4H, RINGSTAT = D.OMITTED, D.SYM7, D.SYM4, D.M4H, D.RINGSTAT
 OUR_RAM, RAMCHK, M4_FROM, SLICE_IN_AXI, ALIGN_FAULTS = D.OUR_RAM, D.RAMCHK, D.M4_FROM, D.SLICE_IN_AXI, D.ALIGN_FAULTS
 ALIGN_RANGES = D.ALIGN_RANGES
-emu, call, w32, r32, movt = D.emu, D.call, D.w32, D.r32, D.movt
+MOVED, M7_SP, M7_HEAP_TOP, SP_LITS, HEAP_LITS, LAYOUT, OUR_CODE = D.MOVED, D.M7_SP, D.M7_HEAP_TOP, D.SP_LITS, D.HEAP_LITS, D.LAYOUT, D.OUR_CODE
+emu, call, w32, r32, movt, on_m4 = D.emu, D.call, D.w32, D.r32, D.movt, D.on_m4
+B = D.B                          # build.py (its settings, clean_ranges, layout)
+# P0: per-base expectations, typed here (independent of build.py's settings): the guard band between the M7 stack top and
+# RAMCHK axi, the slice's alignment, the M4 flags
+GUARD = {"stock_161": 0x20, "stock_168": 0x20, "stock_171": 0}[S.module]
+SLICE_ALIGN = {"stock_161": 0x1000, "stock_168": 0x1000, "stock_171": 0x80}[S.module]
+STUB = (LAYOUT["CTRL_STARTUP"], LAYOUT["CTRL_STARTUP_LIMIT"])            # the clean-start stub (its own writes are checked apart)
 PLANT = D.BaseFirmwareChecks.PLANT
 
-def stock_boot(img, vec, limit=30_000_000):
+def stock_boot(img, vec, limit=30_000_000, keep=False):
     """Run one core's stock reset handler (vector table at vec) up to its call of main, with every
     peripheral read as zero RAM. Returns (pc reached, the call's address, [(pc, addr, size)] of the
-    RAM writes, lowest SP)."""
+    RAM writes, lowest SP); keep: also the emulator, stopped there (P0: StackHeapShift goes on from it)."""
     u = Uc(UC_ARCH_ARM, UC_MODE_THUMB | UC_MODE_MCLASS)
     u.ctl_set_cpu_model(UC_CPU_ARM_CORTEX_M7)
     u.mem_map(0x08000000, 0x200000); u.mem_write(BASE, img)
@@ -52,6 +62,8 @@ def stock_boot(img, vec, limit=30_000_000):
     u.hook_add(UC_HOOK_MEM_WRITE, hw)
     u.reg_write(UC_ARM_REG_SP, sp)
     u.emu_start(reset | 1, reset + k, count=limit)
+    if keep:
+        return u.reg_read(UC_ARM_REG_PC), reset + k, writes, low[0], u
     return u.reg_read(UC_ARM_REG_PC), reset + k, writes, low[0]
 
 
@@ -96,30 +108,34 @@ class SliceLocation(unittest.TestCase):
     the emulator (its reset handlers and the M7 MPU setup), not only against the table."""
 
     def test_stock_startup_of_both_cores_never_writes_our_ram(self):
+        """The image's own reset handlers (P0: the built image, whose M7 stack is moved on 1.7.1; stock's reset code either
+        way): no stock write lands in our RAM. The clean-start stub's writes are its own (StartupStub, StackHeapShift)."""
         for core, vec in (("M7", BASE), ("M4", M4_FROM)):
             with self.subTest(core=core):
-                pc, stop, writes, low = stock_boot(CH10, vec)
+                pc, stop, writes, low = stock_boot(DIAG, vec)
                 self.assertEqual(pc, stop, f"{core} reset handler did not reach main")
+                writes = [(p, a, n) for p, a, n in writes if not STUB[0] <= p < STUB[1]]
                 hits = [(hex(p), hex(a)) for p, a, n in writes if any(lo <= a < hi for lo, hi in OUR_RAM)]
                 self.assertEqual(hits, [], f"{core} startup (.data copy, .bss zeroing, constructors) writes our RAM")
                 self.assertGreater(len(writes), 1000, "the startup really ran (.bss zeroing)")
                 if core == "M7":   # .bss, heap and stack all end below us; SystemInit's own stack is at the AXI top
                     axi = [a for p, a, n in writes if 0x24000000 <= a < 0x24080000]
-                    self.assertTrue(all(a < S.M7_STACK_TOP or a >= 0x2407F000 for a in axi), "an M7 startup write between the stack top and SystemInit's stack")  # addr-ok: SystemInit's temporary stack below 0x24080000
-                    self.assertTrue(any(S.M7_HEAP_END <= a < S.M7_STACK_TOP for a in axi), "the stack was used")
+                    self.assertTrue(all(a < M7_SP or a >= 0x2407F000 for a in axi), "an M7 startup write between the stack top and SystemInit's stack")  # addr-ok: SystemInit's temporary stack below 0x24080000
+                    self.assertTrue(any(M7_HEAP_TOP <= a < M7_SP for a in axi), "the stack was used")
 
     def test_stack_heap_and_vectors_stay_below_our_ram(self):
-        m7_sp = struct.unpack_from("<I", CH10, 0)[0]
-        m4_sp = struct.unpack_from("<I", CH10, M4_FROM - BASE)[0]
-        self.assertEqual(m7_sp, S.M7_STACK_TOP)
-        self.assertLessEqual(S.M7_HEAP_END, S.M7_STACK_TOP)
+        self.assertEqual(struct.unpack_from("<I", CH10, 0)[0], S.M7_STACK_TOP, "stock's vector")
+        m7_sp = struct.unpack_from("<I", DIAG, 0)[0]                  # P0: the image's (moved on 1.7.1)
+        m4_sp = struct.unpack_from("<I", DIAG, M4_FROM - BASE)[0]
+        self.assertEqual(m7_sp, M7_SP)
+        self.assertLessEqual(M7_HEAP_TOP, M7_SP)
         for lo, hi in OUR_RAM:
             self.assertFalse(lo < m4_sp <= hi, f"M4 stack top {m4_sp:#x} inside {lo:#x}..{hi:#x}")
             if lo >> 24 == 0x24:
-                self.assertGreaterEqual(lo, S.M7_STACK_TOP, "below the M7 stack top")
-        if SLICE_IN_AXI:   # 1.6.8: the guard band, then the slice, then the top block, up to M7 R2
-            self.assertEqual((S.RAMCHK_AXI, S.RAMCHK_AXI_END, S.D2_SLICE_END), (S.M7_STACK_TOP + 0x20, D2, 0x24050000))  # addr-ok: M7 MPU R2 base (test_m7_mpu checks it)
-            self.assertEqual(D2 % 0x1000, 0, "4 KB aligned (an MPU region could cover it exactly)")
+                self.assertGreaterEqual(lo, M7_SP, "below the M7 stack top")
+        if SLICE_IN_AXI:   # 1.6.8 / 1.7.1: the guard band, then the slice, then the top block, up to M7 R2
+            self.assertEqual((S.RAMCHK_AXI, S.RAMCHK_AXI_END, S.D2_SLICE_END), (M7_SP + GUARD, D2, 0x24050000))  # addr-ok: M7 MPU R2 base (test_m7_mpu checks it)
+            self.assertEqual(D2 % SLICE_ALIGN, 0, "aligned (1.6.8: 4 KB, an MPU region could cover it exactly; 1.7.1: 0x80)")
 
     def test_no_stock_word_points_into_our_ram(self):
         """The image words whose value falls in our RAM are instruction encodings (OUR_RAM_WORDS):
@@ -128,10 +144,22 @@ class SliceLocation(unittest.TestCase):
         md = Cs(CS_ARCH_ARM, CT | CS_MODE_MCLASS)
         words = struct.unpack_from(f"<{len(CH10) // 4}I", CH10)
         found = [BASE + 4 * i for i, w in enumerate(words) if any(lo <= w < hi for lo, hi in OUR_RAM)]
-        self.assertEqual(found, sorted(S.OUR_RAM_WORDS))
+        # P0 (1.7.1): stock's six stack-top literals point into our RAM in the base image (its stack moved up there); the
+        # build moves them (each holds this image's stack top, the guard band's start), so they are checked apart
+        moved = sorted(SP_LITS) if MOVED else []
+        self.assertEqual(found, sorted(set(S.OUR_RAM_WORDS) | set(moved)))
+        for a in moved:
+            self.assertEqual(struct.unpack_from("<I", CH10, a - BASE)[0], S.M7_STACK_TOP, hex(a))
+            self.assertEqual(struct.unpack_from("<I", DIAG, a - BASE)[0], M7_SP, hex(a))
+        self.assertTrue(not MOVED or M7_SP == S.RAMCHK_AXI)
+        found = sorted(S.OUR_RAM_WORDS)
+        # P0 (1.7.1): the reviewed false hits of this conservative decode (a halfword inside a literal pool), by table entry
+        decodes = set(S.OUR_RAM_DECODES) if "OUR_RAM_DECODES" in S.syms else set()
         loads = set()
         for k in range(0, len(CH10) - 3, 2):
             h1 = struct.unpack_from("<H", CH10, k)[0]
+            if BASE + k in decodes:
+                continue
             if h1 >> 11 == 0b01001:                                   # ldr rt, [pc, #imm8 * 4]
                 loads.add(((BASE + k + 4) & ~3) + (h1 & 0xFF) * 4)
             elif (h1 & 0xFF7F) == 0xF85F:                             # ldr.w rt, [pc, #+-imm12]
@@ -148,7 +176,7 @@ class SliceLocation(unittest.TestCase):
         cleaned and M4 lines are invalidated before the M7 reads them (CacheModel), and no Device
         region (1.6.8's new R14) lies over it."""
         regions, ctrl = stock_mpu(CH10)
-        if S.module == "stock_168":
+        if S.module != "stock_161":
             self.assertEqual(regions[14][:2], (0x3003C000, 0x4000), "1.6.8's new R14 over 1.6.1's slice")  # addr-ok: stock's SAI DMA buffers
         for lo, hi in OUR_RAM:
             for a in range(lo, hi, 32):
@@ -157,7 +185,7 @@ class SliceLocation(unittest.TestCase):
         if SLICE_IN_AXI:
             self.assertEqual(m7_attr(regions, ctrl, D2)[0], 1)
             self.assertEqual(m7_attr(regions, ctrl, S.D2_SLICE_END)[1:], (0, 0, 1), "Device from the slice's end")
-        self.assertEqual(sum(1 for n in regions if regions[n][2] & 1), 15 if S.module == "stock_168" else 14)
+        self.assertEqual(sum(1 for n in regions if regions[n][2] & 1), 14 if S.module == "stock_161" else 15)
 
 
 class M4Mpu(unittest.TestCase):
@@ -206,7 +234,7 @@ class Alignment(unittest.TestCase):
     def test_unaligned_m4_access_is_caught(self):
         at = D2 if SLICE_IN_AXI else S.RAMCHK_AXI                # 1.6.1: its slice is D2 (Normal), RAMCHK axi is AXI
         ldr = bytes.fromhex("08687047")                          # ldr r0, [r1]; bx lr
-        m4 = S.APPEND_FROM + 0x40000 & ~3                         # free flash in the emulator, M4 half
+        m4 = 0x081F0000  # addr-ok: harness (free flash in the emulator's map, M4 half, above every base's image)
         self.assertIn("unaligned M4 access", self.run_at(m4, ldr, at + 0x9A2) or "")
         self.assertIsNone(self.run_at(m4, ldr, at + 0x9A4), "aligned is fine")
         self.assertIsNone(self.run_at(m4, bytes.fromhex("08887047"), at + 0x9A2), "ldrh at 2 is aligned")
@@ -215,8 +243,9 @@ class Alignment(unittest.TestCase):
             self.assertIsNone(self.run_at(m4, ldr, D2 + 0x9A2), "1.6.1's D2 slice is Normal memory for the M4")
 
     def test_m4_code_is_built_strict_align_on_1_6_8(self):
-        # S4+S5: 1.6.8 also compiles the recorded-word black-box log (-DBE_REC_WORD_LOG, m4_step.c / m4_diag.c)
-        flags = {"stock_161": [], "stock_168": ["-mstrict-align", "-DBE_REC_WORD_LOG"]}[S.module]
+        # S4+S5: 1.6.8 also compiles the recorded-word black-box log (-DBE_REC_WORD_LOG, m4_step.c / m4_diag.c); P0: 1.7.1
+        # without it (its producer is in m4_step, not ported)
+        flags = {"stock_161": [], "stock_168": ["-mstrict-align", "-DBE_REC_WORD_LOG"], "stock_171": ["-mstrict-align"]}[S.module]
         sys.path.insert(0, str(Path(__file__).resolve().parent))
         import build
         self.assertEqual(list(build.BASE_SETTINGS[S.module]["m4_flags"]), flags)
@@ -258,7 +287,7 @@ class M7Cache:
             self.switch(core)
 
     def access(self, uc, acc, a, size, v, _):
-        core = "m4" if uc.reg_read(UC_ARM_REG_PC) >= M4_FROM else "m7"
+        core = "m4" if on_m4(uc.reg_read(UC_ARM_REG_PC)) else "m7"
         if core != self.core:
             self.switch(core)
         if core == "m7":
@@ -381,6 +410,184 @@ class CacheModel(D.FatFsRig):
         self.assertFalse(any(s[5] == 1 for s in slots), "no capture: CAPCFG still looks unpublished")
 
 
+class StackHeapShift(unittest.TestCase):
+    """P0 (1.7.1, docs/plan-171-port.md D1): stock 1.7.1's M7 stack moved up into 1.6.8's slice, so the build moves the
+    stack top and the heap end down 0xF40 together (twelve literals, all or none). The image's own reset handler (with the
+    clean-start stub), heap, audio-loop canary, main's sentinel and stock's boot check run in the emulator against the
+    moved bounds. Base-agnostic where the entries exist on every base (on 1.6.x: stock's bounds); the heap / canary /
+    sentinel / boot-check code is reviewed on 1.7.1 only (facts.py NEW), so those run where the build moves the stack."""
+    RAM = ((0x20000000, 0x20000), (0x24000000, 0x80000), (0x30000000, 0x48000))   # what a test may change: restored
+
+    @classmethod
+    def setUpClass(cls):
+        pc, stop, writes, cls.low, cls.u = stock_boot(DIAG, BASE, keep=True)
+        assert pc == stop, "the M7 reset handler did not reach main"
+        cls.writes = list(writes)                             # (its hook stays on the emulator: later tests' writes too)
+        cls.u.mem_write(SENT, b"\xfe\xe7")
+        cls.sp_at_main = cls.u.reg_read(UC_ARM_REG_SP)
+        cls.snap = [(a, bytes(cls.u.mem_read(a, n))) for a, n in cls.RAM]
+
+    def setUp(self):
+        for a, b in self.snap:
+            self.u.mem_write(a, b)
+
+    def word(self, a):
+        return r32(self.u, a)
+
+    # ---- the reset
+    def test_initial_msp(self):
+        self.assertEqual(struct.unpack_from("<I", DIAG, 0)[0], M7_SP)
+        for a in SP_LITS:
+            self.assertEqual(struct.unpack_from("<I", DIAG, a - BASE)[0], M7_SP, hex(a))
+        self.assertEqual(self.sp_at_main, M7_SP & ~7, "the reset handler's MSP when it calls main")
+        if MOVED:   # stock's reset handler takes the PSP (CONTROL.SPSEL) if these two differ (bbox-sites review)
+            self.assertEqual(struct.unpack_from("<I", DIAG, 0x08040518 - BASE)[0], struct.unpack_from("<I", DIAG, 0x0804051C - BASE)[0])  # addr-ok: M7 reset handler's PSP top / bottom literals
+
+    def test_no_stock_write_in_our_ram_before_main(self):
+        stock = [(p, a) for p, a, n in self.writes if not STUB[0] <= p < STUB[1]]
+        self.assertEqual([(hex(p), hex(a)) for p, a in stock if M7_SP <= a < S.D2_SLICE_END], [], "a stock write at or above the stack top")
+        self.assertTrue(all(a < M7_SP or a >= 0x2407F000 for p, a in stock if 0x24000000 <= a < 0x24080000))  # addr-ok: SystemInit's temporary stack
+
+    def test_heap_header(self):
+        """The reset handler's heap init (one free block from M7_HEAP_START to the heap end literal): its size is this
+        image's heap end - start (P0: 0x290A0 on 1.7.1, 0 mod 16 as stock's), and the free list (from .data) points at it."""
+        self.assertEqual((self.word(S.M7_HEAP_START), self.word(S.M7_HEAP_START + 4)), (0, M7_HEAP_TOP - S.M7_HEAP_START))
+        self.assertEqual(self.word(S.M7_HEAP_FREELIST), S.M7_HEAP_START)
+        self.assertEqual((M7_HEAP_TOP - S.M7_HEAP_START) % 16, 0)
+
+    def test_stub_zeroes_exactly_our_ranges(self):
+        """The clean-start stub (PC in its slot): its zeroing loop writes every byte of build.clean_ranges() exactly once,
+        nothing else but its own push frame below the stack top (and, with the hold shortcuts, their state line). P0
+        (1.7.1, clean_strd): every loop store is one strd of a whole 8-byte (ECC) word; 1.6.x keeps str."""
+        strd_expected = {"stock_161": False, "stock_168": False, "stock_171": True}[S.module]
+        self.assertEqual(bool(B.BASE_SETTINGS[S.module].get("clean_strd")), strd_expected)
+        ranges = B.clean_ranges(S)
+        stub = [(p, a, n) for p, a, n in self.writes if STUB[0] <= p < STUB[1]]
+        per_pc = {}
+        for p, a, n in stub:
+            per_pc.setdefault(p, []).append((a, n))
+        loop = {p: w for p, w in per_pc.items() if len(w) > 64}          # the zeroing loop's store(s)
+        zeroed = sorted(a + k for w in loop.values() for a, n in w for k in range(n))
+        want = sorted(a for lo, hi in ranges for a in range(lo, hi))
+        self.assertEqual(zeroed, want, "the loop zeroes each byte of the clean ranges exactly once")
+        hold = (LAYOUT["CTRL_STATE"], LAYOUT["CTRL_STATE"] + 32) if "hold" not in OMITTED and "hold" not in D.OFF else (0, 0)
+        other = [hex(a) for p, w in per_pc.items() if p not in loop for a, n in w
+                 if not (M7_SP - 0x40 <= a < M7_SP or hold[0] <= a < hold[1])]
+        self.assertEqual(other, [], "the stub's other writes: its push frame (and the hold state line)")
+        from capstone import Cs, CS_ARCH_ARM, CS_MODE_THUMB as CT, CS_MODE_MCLASS
+        md = Cs(CS_ARCH_ARM, CT | CS_MODE_MCLASS)
+        for p, w in loop.items():
+            ins = next(md.disasm(DIAG[p - BASE:p - BASE + 4], p))
+            self.assertEqual(ins.mnemonic, "strd" if strd_expected else "str", hex(p))
+            if strd_expected:   # unicorn reports one strd as two 4-byte writes (a, a + 4) from the same pc
+                self.assertTrue(all(n == 4 for a, n in w))
+                pairs = list(zip(w[0::2], w[1::2]))
+                self.assertTrue(all(x[0] % 8 == 0 and y[0] == x[0] + 4 for x, y in pairs), "whole 8-byte words")
+        if strd_expected:
+            self.assertTrue(all(lo % 8 == 0 and hi % 8 == 0 for lo, hi in ranges))
+
+    # ---- the heap, the canary, the sentinel and the boot check on the moved bounds (their code: facts.py NEW, 1.7.1)
+    def malloc(self, n):
+        return call(self.u, S.HEAP_MALLOC, n, limit=2_000_000)
+
+    @unittest.skipUnless(MOVED, "stock's heap code is reviewed on the base that moves the stack (1.7.1)")
+    def test_malloc_until_it_fails(self):
+        """Stock's malloc carves each block from the top of the free one: the first ends exactly at this image's heap end,
+        and none reaches above it (the v3.15 failure: a heap end the allocator did not agree on)."""
+        blocks = []
+        while len(blocks) < 64:
+            p = self.malloc(0x1000)
+            if not p:
+                break
+            blocks.append((p, self.word(p - 4)))
+        self.assertGreater(len(blocks), 30, "the heap holds about 40 such blocks")
+        self.assertLess(len(blocks), 64, "malloc ran out")
+        p, n = blocks[0]
+        self.assertEqual(p - 4 + n, M7_HEAP_TOP, "the first block ends at the heap end")
+        self.assertTrue(all(S.M7_HEAP_START <= p - 4 and p - 4 + n <= M7_HEAP_TOP for p, n in blocks))
+
+    @unittest.skipUnless(MOVED, "stock's heap code is reviewed on the base that moves the stack (1.7.1)")
+    def test_free_of_the_top_block_is_accepted(self):
+        top = self.malloc(0x1000)
+        while self.malloc(0x1000):
+            pass
+        call(self.u, S.HEAP_FREE, top)
+        self.assertEqual(self.malloc(0x1000), top, "free() took it back (its upper bound is the moved heap end)")
+
+    @unittest.skipUnless(MOVED, "stock's heap code is reviewed on the base that moves the stack (1.7.1)")
+    def test_free_of_an_old_heap_tail_pointer_is_ignored(self):
+        """free() ignores a pointer above the heap end: a pointer into stock's old heap tail (now stack) changes nothing."""
+        before = bytes(self.u.mem_read(0x24000000, 0x70000))
+        call(self.u, S.HEAP_FREE, M7_HEAP_TOP + 0x10)
+        self.assertEqual(bytes(self.u.mem_read(0x24000000, 0x70000)), before)
+
+    @unittest.skipUnless(MOVED, "the negative control of the move")
+    def test_half_moved_heap_is_caught(self):
+        """Negative control: the reset handler's heap literal left at stock (a half-done move): the heap header then ends at
+        the old heap end, inside the moved stack, and the first malloc block shows it."""
+        img = bytearray(DIAG)
+        a = S.M7_HEAP_END_LITS[0]                                  # the reset handler's heap init literal
+        img[a - BASE:a - BASE + 4] = struct.pack("<I", S.M7_HEAP_END)
+        pc, stop, writes, low, u = stock_boot(bytes(img), BASE, keep=True)
+        self.assertEqual(pc, stop)
+        self.assertEqual(r32(u, S.M7_HEAP_START + 4), S.M7_HEAP_END - S.M7_HEAP_START)
+        p = call(u, S.HEAP_MALLOC, 0x1000, limit=2_000_000)
+        self.assertGreater(p - 4 + r32(u, p - 4), M7_HEAP_TOP, "the block reaches into the moved stack")
+
+    @unittest.skipUnless(MOVED, "stock's audio loop is reviewed on the base that moves the stack (1.7.1)")
+    def test_canary_targets_the_new_stack_bottom(self):
+        """The main audio loop's entry stores its canary 0x57AC2674 at the stack bottom (the literal the build moved)."""
+        u = self.u
+        obj = 0x24060000  # addr-ok: harness (a zeroed loop object)
+        u.mem_write(obj, bytes(0x100))
+        seen = []
+        h = u.hook_add(UC_HOOK_MEM_WRITE, lambda uc, k, a, n, v, _: seen.append((a, v & 0xFFFFFFFF)))
+        u.reg_write(UC_ARM_REG_R0, obj); u.reg_write(UC_ARM_REG_SP, M7_SP)
+        u.emu_start(S.STACK_CANARY | 1, S.STACK_CANARY_END, count=17)          # entry .. the str of the canary
+        u.hook_del(h)
+        self.assertEqual(u.reg_read(UC_ARM_REG_R7), M7_HEAP_TOP, "r7 = the stack bottom")
+        self.assertIn((M7_HEAP_TOP, 0x57AC2674), seen)
+        self.assertEqual([hex(a) for a, v in seen if any(lo <= a < hi for lo, hi in OUR_RAM)], [])
+
+    @unittest.skipUnless(MOVED, "stock's main is reviewed on the base that moves the stack (1.7.1)")
+    def test_main_sentinels_stay_at_the_stack_bottom(self):
+        """main's 4 x 0xDEADBEEF at the stack bottom (a line read-back). D1's 0xF40 keeps the bottom's 32 B line phase
+        (stock 1.7.1: bottom & 0x1F = 8), so all four land, as on stock 1.7.1 (0xF48 would have left +0/+4 stale)."""
+        u = self.u
+        u.mem_write(M7_HEAP_TOP - 0x20, bytes(0x60))
+        seen = []
+        h = u.hook_add(UC_HOOK_MEM_WRITE, lambda uc, k, a, n, v, _: seen.append((a, n)))
+        u.reg_write(UC_ARM_REG_SP, M7_SP)
+        u.emu_start(S.STACK_SENTINEL | 1, S.STACK_SENTINEL_END, count=100)
+        u.hook_del(h)
+        self.assertEqual(u.reg_read(UC_ARM_REG_PC), S.STACK_SENTINEL_END)
+        self.assertTrue(seen)
+        self.assertTrue(all(M7_HEAP_TOP & ~0x1F <= a and a + n <= M7_HEAP_TOP + 0x20 for a, n in seen), [hex(a) for a, n in seen])
+        self.assertEqual([self.word(M7_HEAP_TOP + k) for k in (0, 4, 8, 12)], [0xDEADBEEF] * 4)
+
+    def boot_check(self, sp_literal=None):
+        u = self.u
+        lit = next(a for a in SP_LITS if S.BOOT_CHECK <= a < S.BOOT_CHECK_END)   # the stack-top literal it reads
+        old = bytes(u.mem_read(lit, 4))
+        if sp_literal is not None:
+            u.mem_write(lit, struct.pack("<I", sp_literal))
+        try:
+            u.reg_write(UC_ARM_REG_R0, 0); u.reg_write(UC_ARM_REG_SP, D.STACK); u.reg_write(UC_ARM_REG_LR, SENT | 1)
+            u.emu_start(S.BOOT_CHECK | 1, SENT, count=3_000_000)
+            return u.reg_read(UC_ARM_REG_PC)
+        finally:
+            u.mem_write(lit, old)
+
+    @unittest.skipUnless(MOVED, "stock's boot check is reviewed on the base that moves the stack (1.7.1)")
+    def test_stock_boot_check_passes(self):
+        """Stock's boot margin check (architecture lesson 1: a failure is b ., a watchdog boot loop) passes with the moved
+        stack top and the pools as the reset left them; with a stack-top literal above its limit it hangs (the control)."""
+        self.assertEqual(self.word(S.POOL_LEFT_RAM), S.POOL_LEFT_INIT, "the ext pool as the reset left it")
+        self.assertEqual(self.boot_check(), SENT, "the check returned")
+        self.assertNotEqual(self.boot_check(sp_literal=S.D2_SLICE_END + 8), SENT, "a stack top above its limit hangs")
+
+
+
 class SliceChecks(unittest.TestCase):
     """build.py check_slice_assumptions: stock passes; a new reference into our RAM is refused."""
     @classmethod
@@ -437,6 +644,9 @@ class BuildRefusal(unittest.TestCase):
         cls.later = {"mx"}                                         # not ported (deferred, off by default on 1.6.8)
 
     def test_black_box_alone_builds(self):
+        if S.module == "stock_171":
+            self.black_box_alone_on_171()
+            return
         inc, omitted, refused, _ = self.b.plan(S, self.off)
         self.assertEqual(refused, {})
         self.assertTrue({"core", "trace", "stall", "irq30", "bbox"} <= inc)
@@ -445,19 +655,56 @@ class BuildRefusal(unittest.TestCase):
                              "S3: a ported group is built even when disabled (sites left stock); BE4.40: drums is left out unless BE_ENABLE asks")
         self.assertEqual(self.off, self.s3 | self.later)
 
+    # P0 (1.7.1): the ported groups (independent list: a change to BASE_SETTINGS must show here). Decision D4: core + bbox +
+    # trace, all built by a plain build (trace's four sites reviewed 2026-12-05), stall and irq30 off as on 1.6.8.
+    P0_GROUPS = {"bbox", "trace"}
+
+    def black_box_alone_on_171(self):
+        groups = {g for g, _ in self.b.PATCH_GROUPS}
+        cfg = self.b.BASE_SETTINGS[S.module]
+        self.assertEqual(set(cfg["groups"]), self.P0_GROUPS)
+        self.assertFalse(self.P0_GROUPS & set(cfg["default_off"]), "D4: the P0 groups are default-on")
+        _, _, _, needs = self.b.plan(S, groups - {"bbox"})
+        self.assertEqual(S.unreviewed(sorted(needs["trace"])), [], "trace's entries are reviewed on 1.7.1")
+        inc, omitted, refused, _ = self.b.plan(S, groups - self.P0_GROUPS)
+        self.assertEqual(refused, {})
+        self.assertEqual(inc, {"core"} | self.P0_GROUPS)
+        self.assertEqual(omitted, groups - inc)
+
     def test_any_later_feature_is_refused_with_its_entries(self):
-        """On 1.6.8 each part not ported yet (cls.later) is refused alone and named."""
+        """On 1.6.8 each part not ported yet (cls.later) is refused alone and named. P0 (1.7.1): every group but the
+        ported ones (drums is left out, omit_off, unless BE_ENABLE asks); trace is ported and reviewed (never refused)."""
         if S.module == "stock_161":
             self.skipTest("every feature is ported to 1.6.1")
-        for g in sorted(self.later):
+        groups = {g for g, _ in self.b.PATCH_GROUPS}
+        later = self.later
+        if S.module == "stock_171":
+            cfg = self.b.BASE_SETTINGS[S.module]
+            later = groups - set(cfg["groups"]) - (set(cfg.get("omit_off", ())) - self.b.ENABLED)
+            self.assertIn("mx", later); self.assertIn("step", later)
+        if S.module == "stock_171":                               # every later group enabled at once (one plan(): ~4 s each)
+            inc, omitted, refused, _ = self.b.plan(S, {"trace"})
+            self.assertEqual(set(refused), later)
+            msg = self.b.refuse_message(S, refused, omitted)
+            for g in sorted(later):
+                self.assertIn(f"  {g} (", msg)
+                self.assertIn(f"{g} ({self.b.GROUP_TITLES[g]}): not yet ported to {S.label}", msg)
+                for n in refused[g]:
+                    self.assertIn(n, msg)
+            later = set()
+        for g in sorted(later):
             with self.subTest(group=g):
-                inc, omitted, refused, _ = self.b.plan(S, self.later - {g})
+                inc, omitted, refused, _ = self.b.plan(S, later - {g})
                 self.assertEqual(list(refused), [g])
                 msg = self.b.refuse_message(S, refused, omitted)
                 self.assertIn(f"  {g} (", msg)
-                self.assertIn("not yet ported to stock-1.6.8", msg)
+                self.assertIn(f"not yet ported to {S.label}", msg)
                 for n in refused[g]:
                     self.assertIn(n, msg)
+        if S.module == "stock_171":                               # trace: ported and reviewed, never refused
+            inc, omitted, refused, _ = self.b.plan(S, groups - {"bbox", "trace"})
+            self.assertEqual(refused, {})
+            self.assertIn("trace", inc)
 
     def test_draft_values_never_reach_c(self):
         header = S.c_header()
@@ -480,7 +727,7 @@ class RamchkOn168(D.FatFsRig):
         ours = []                                         # D2 writes made by our code (not stock's, not the harness)
         def hook(uc, acc, a, size, v, _):
             pc = uc.reg_read(UC_ARM_REG_PC)
-            if S.M7_TRAMP <= pc < S.M7_LIMIT or S.APPEND_FROM <= pc < 0x081E0000:
+            if any(lo <= pc < hi for lo, hi in OUR_CODE):          # P0: our code's places on this base (layout)
                 ours.append((hex(pc), hex(a)))
         self.u.hook_add(UC_HOOK_MEM_WRITE, hook, begin=0x30000000, end=0x30048000 - 1)
         self.u.ctl_flush_tb()

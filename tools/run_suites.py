@@ -356,7 +356,11 @@ def main():
                   "so test_drums / test_drum_ui are not run here).", flush=True)
         if sel["firmware"] is not None:
             only = set(sel["firmware"]) if only is None else only & set(sel["firmware"])
-        a.web = a.web or sel["web"]
+        web_base = json.loads((Path(__file__).resolve().parent / "release_hashes.json").read_text())["base"]
+        if sel["web"] and not a.web and man.get("base_label") != f"stock-{web_base}":   # P0: the patcher is one base's
+            print(f"NOTE: the web patcher is stock-{web_base}'s; test_web_patch is not run on {man.get('base_label')}.", flush=True)
+        else:
+            a.web = a.web or sel["web"]
         if sel["firmware"] == [] and not a.web:
             print("no suite is affected by these files.")
             sys.exit(0)

@@ -266,7 +266,49 @@ STOCK_168 = {**dict.fromkeys(STOCK_161, None), **dict(
     MXV_SRC_N=0x8AC4E,            # the same case: strb.w r2,[r3,#0xc4e] (0x0814ED02); MX_EDIT ldrb.w [r2,#0xc4e] (0x0814DC30)
 )}
 
-EXPECTED = {"stock_161": STOCK_161, "stock_168": STOCK_168}
+# P0 (docs/plan-171-port.md, 2026-12-05): what the black box (core + bbox) reads on 1.7.1, each from the 1.7.1 code that uses it
+# (scratch evidence/171/p0: diag-probes, events; each re-measured by a skeptic). Only measured entries: a name missing here
+# is not reviewed for 1.7.1 (gen_table.py marks it REVIEW).
+STOCK_171 = dict(
+    LOAD_RING_VALUES=0x8,         # load ring code 0x080588A0 (= 1.6.8 0x08056EC0): vstr [lr + 4*(idx&0xFF), #8] 0x08058914
+    LOAD_RING_IDX=0x408,          # same code: ldr/str.w [lr,#0x408] 0x080588FC/0x08058918
+    LOAD_RING_START=0x414,        # same code: ldr.w [r0,#0x414] 0x080588A2, str.w 0x080588B8
+    LINK_TX=0x190,                # CTRL_LINK 0x2401F510 tx 0x080844E0: ldr/str [r4,#0x190] 0x0808451E/26
+    LINK_RX=0x194,                # rx 0x08084260: ldr/str [r5,#0x194] 0x08084288/92
+    LINK_BAD=0x19C,               # rx: ldr/str [r5,#0x19c] 0x080842A8/B4
+    LINK_VERSION=0x1A2,           # rx: strh.w [r5,#0x1a2] 0x0808429C
+    SPI_STATE=0x81,               # HAL_SPI_TransmitReceive_DMA 0x0804A480 on SPI1_HANDLE 0x2401FEA0: ldrb.w/strb.w [ip,#0x81]
+    PASS_TIMER_LAST=0x4,          # 0x08059CEA str r3,[r2,#4], r2 = PASS_TIMER 0x2401F358
+    AUDIO_BLOCK_WRONG_HALF=0x4,   # main audio loop 0x08091E40, block stats in sb: ldr/str [sb,#4] 0x080921EA/F0
+    AUDIO_BLOCK_HEAD=0xC,         # ldr.w [sb,#0xc] 0x0809205A/64, str.w 0x080921A4
+    AUDIO_BLOCK_HEAD_WRONG=0x18,  # ldr/str [sb,#0x18] 0x080921F8/0x08092202
+    AUDIO_GAP_MAX=0x8,            # gap stats 0x2401F6D8: ldr/str [r1,#8] 0x08092024/2A
+    AUDIO_GAP_UNDER=0xC,          # [r2,#0xc] 0x08092036/3A
+    AUDIO_GAP_OVER=0x10,          # [r2,#0x10] 0x08092212/16
+    AUDIO_GAP_TIMEOUTS=0x14,      # [r2,#0x14] 0x08092246/4A
+    AUDIO_GAP_POLLS=0x18,         # [r3,#0x18] 0x080921C0/C8
+    AUDIO_GAP_WAITS=0x1C,         # [r3,#0x1c] 0x080921BA/BE
+    EV_PAD_PRESS=0xAC,            # pad receiver movs r3,#0xac at 0x080910FA; cmp #0xac 0x0809A6C0; pad router tbh case
+    EV_PAD_RELEASE=0xAD,          # pad receiver movs r3,#0xad at 0x08090F3E; cmp #0xad 0x0809A6C4
+    EV_PAD_PRESSURE=0xAE,         # pad receiver mvn r3,#0x51 at 0x08090EEE; pad router subs #2 / cmp #0xae 0x08088D7A
+    EV_VOICE_PRESSURE=0x0E,       # pad router movs r2,#0xe 0x0808933C -> BUS_POST at LIVE_SITE; External handler -> POLY_SITE
+    EV_TRACK_NOTE_ON=0x02,        # External handler cmp r3,#2 at 0x08064700
+    EV_TRACK_NOTE_OFF=0x03,       # cmp r3,#3 at 0x08064704
+    EV_OBJ_NOTE_ON=0xB9,          # M7 cmp r3,#0xb9 at 0x0805F1E0; M4 producer movs r1,#0xb9 at 0x08130084 (M4 UI ids moved +2, these did not)
+    EV_OBJ_NOTE_OFF=0xBA,         # M7 cmp r3,#0xba at 0x0805F1E4; M4 producer movs r1,#0xba at 0x0813004E
+    EV_MIDI_NOTE_ON=0x5B,         # M4 MIDI task cmp r5,#0x5b at 0x08105480; subs #0x5b 0x08105488, cmp #8 (MIDI_JT 0x08105494)
+    EV_MIDI_NOTE_OFF=0x5C,        # cmp r5,#0x5c at 0x08105484; MIDI_JT[1] (status 0x80)
+    EV_MIDI_BEND=0x5D,            # MIDI_JT[2] (status 0xE0)
+    EV_MIDI_CC=0x5E,              # MIDI_JT[3] (status 0xB0); M7 movs r2,#0x5e 0x08086D2E
+    EV_MIDI_POLY_AT=0x5F,         # MIDI_JT[4] = M4_LOOP (unused by stock)
+    EV_MIDI_CHAN_AT=0x60,         # MIDI_JT[5] = M4_LOOP (unused by stock)
+    EV_MIDI_RT_FIRST=0x61,        # MIDI_JT[6] (status 0xF8); M7 movs r3,#0x61 0x0806FC2A
+    EV_MIDI_RT_LAST=0x63,         # MIDI_JT[8] (status 0xFC), bound cmp r5,#8 at 0x0810548A
+    MIDI_RING_RD=0x2340,          # M4 reader ldr [sl+0x2000,#0x340] 0x0810542C, add.w r0,sl,#0x2340 0x08105478; M7 ctor 0x08085D36
+    MIDI_RING_WR=0x2360,          # M7 writer H_RING_SITE 0x08085C60: add.w ip,r0,#0x2000; ldr [ip,#0x360]; movw #0x2360 at 0x08085C8E
+)
+
+EXPECTED = {"stock_161": STOCK_161, "stock_168": STOCK_168, "stock_171": STOCK_171}
 
 # S3: stock behaviour that differs between the bases and that test_s3_m7.py checks by running each base's
 # own code. Written from the disassembly, not from the tables or from a run (scratch rc18/impl).
