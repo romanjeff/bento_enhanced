@@ -80,6 +80,27 @@ def stock_track_reg(img, site):
     return REG_NAMES[regs.pop()] if len(regs) == 1 else None
 NOTE_SITES = [(getattr(S, n), UC_ARM_REG_R0 + stock_track_reg(CH10, getattr(S, n))) for n in NOTE_SITE_NAMES]
 
+REG_TEXT = {UC_ARM_REG_R0 + i: n for i, n in enumerate(("r0", "r1", "r2", "r3", "r4", "r5", "r6", "r7", "r8", "sb", "sl",
+                                                              "fp", "ip"))}   # capstone's names
+def stock_poly_args(img):
+    """P1 review: where the External handler keeps (track, event, context), from stock's own type-3 call right after
+    POLY_SITE (`mov r0, TRACK; add r1, sp, #EV; mov r2, CTX; bl PAD_NOTE_OFF`, the three in any order), not typed:
+    (track reg, sp offset, context reg) as unicorn register ids and an int, or None. PolyHook feeds the handler what stock
+    says, as NOTE_SITES does for the poly cap."""
+    at = S.POLY_SITE + 4
+    ins = list(MD.disasm(bytes(img[at - BASE:at - BASE + 0xC]), at))[:4]
+    if len(ins) < 4 or ins[3].mnemonic != "bl" or int(ins[3].op_str.lstrip("#"), 16) != S.PAD_NOTE_OFF:
+        return None
+    ops = {i.op_str.split(",")[0]: (i.mnemonic, i.op_str.split(",", 1)[1].strip()) for i in ins[:3]}
+    try:
+        (m0, t), (m1, e), (m2, c) = ops["r0"], ops["r1"], ops["r2"]
+    except KeyError:
+        return None
+    if (m0, m1, m2) != ("mov", "add", "mov") or not e.startswith("sp, #"):
+        return None
+    return UC_ARM_REG_R0 + REG_NAMES[t], int(e[5:], 0), UC_ARM_REG_R0 + REG_NAMES[c]
+POLY_ARGS = stock_poly_args(CH10)
+
 OUT = Path(sys.argv[2])
 IMG = (OUT / "bento1.bin").read_bytes()
 SYM7 = {k: int(v, 16) for k, v in json.loads((OUT / "manifest.json").read_text())["m7_symbols"].items()}
@@ -607,6 +628,10 @@ class TrackRegisters(unittest.TestCase):
 
 @unittest.skipUnless(POLY_AT, S5)
 class PolyHook(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        assert POLY_ARGS, "stock's type-3 call after POLY_SITE is not mov / add sp / mov / bl PAD_NOTE_OFF"
+
     def run_branch(self, img, r3, note=60, val=50, midi=1, sounding=True):
         """Enter at the handler's `cmp r3,#3` (0x08062464); stop at stock's loop head."""
         v = Voices(img)
@@ -615,14 +640,37 @@ class PolyHook(unittest.TestCase):
         u = v.u
         n0 = len(queued(u))
         sp = STACK - 0x100
-        u.mem_write(sp + 0x20, struct.pack("<6I", r3, 0, 0x71, note, val, 0))
+        track, ev_off, ctx = POLY_ARGS
+        u.mem_write(sp + ev_off, struct.pack("<6I", r3, 0, 0x71, note, val, 0))
         u.mem_write(v.t1 + 0x86D1, bytes([midi]))
         for i, r in enumerate(REGS[:13]):
             u.reg_write(r, 0x01010101 * (i + 1))
-        u.reg_write(UC_ARM_REG_R3, r3); u.reg_write(UC_ARM_REG_R6, v.t1); u.reg_write(UC_ARM_REG_R8, ENGINE)
+        u.reg_write(UC_ARM_REG_R3, r3); u.reg_write(track, v.t1); u.reg_write(ctx, ENGINE)
         u.reg_write(UC_ARM_REG_SP, sp); u.reg_write(UC_ARM_REG_LR, 0x08062001)  # addr-ok: harness
         u.emu_start(S.POLY_DISPATCH | 1, S.POLY_RESUME, count=40000)
+        # P1 review: a wrong resume target is an assertion with the address, not an emulator error or a run-out count
+        self.assertEqual(u.reg_read(UC_ARM_REG_PC), S.POLY_RESUME, "stopped short of stock's loop head (POLY_RESUME)")
         return u, [u.reg_read(r) for r in REGS], bytes(u.mem_read(0x24000000, 0x80000)), queued(u)[n0:]
+
+    def test_handler_args_are_stocks(self):
+        """The trampoline calls h_poly(track, sp + EV, context) with stock's own registers and offset (build.py
+        poly_site_witness reads them from the type-3 call; every base so far r6, #0x20, r8), and the build refuses a base
+        whose type-3 call is not that shape."""
+        import build as B
+        track, ev_off, ctx = POLY_ARGS
+        self.assertEqual(B.poly_site_witness(CH10, S), (f"r{track - UC_ARM_REG_R0}", ev_off, f"r{ctx - UC_ARM_REG_R0}"))
+        for name, at, ins in (("track", S.POLY_SITE + 8, "mov r0, r1"), ("context", S.POLY_SITE + 4, "mov r2, r1"),
+                              ("callee", S.POLY_SITE + 10, f"bl {S.PAD_NOTE_OFF + 4:#x}")):
+            with self.subTest(changed=name), self.assertRaises(SystemExit):
+                img = bytearray(CH10)
+                code = B.asm(ins, at)
+                img[at - BASE:at - BASE + len(code)] = code
+                B.poly_site_witness(img, S)
+        ins = list(MD.disasm(IMG[S.POLY_SITE - BASE:S.POLY_SITE - BASE + 4], S.POLY_SITE))[0]
+        t = int(ins.op_str.lstrip("#"), 16)
+        body = [(i.mnemonic, i.op_str) for i in MD.disasm(IMG[t - BASE:t - BASE + 0x30], t)]
+        want = [("mov", f"r0, {REG_TEXT[track]}"), ("add", f"r1, sp, #{ev_off + 0x20:#x}"), ("mov", f"r2, {REG_TEXT[ctx]}")]
+        self.assertTrue(any(body[k:k + 3] == want for k in range(len(body))), f"h_poly's arguments in the trampoline: {body}")
 
     def test_other_types_untouched(self):
         dead = STACK - 0x24000000 - 0x1000

@@ -63,8 +63,9 @@ MOVED = bool(SETTINGS.get("m7_stack_move"))
 REGION_UNTAKEN = "-DBE_REGION_UNTAKEN" in SETTINGS["m4_flags"]
 # P1 (1.7.1): the M7 keeps no per-event trace records on this base (m7_diag.c put(), BE_TRACE_STATS_ONLY), only its
 # statistics; the M4 says so where it would print the records (m4_diag.c ring_tail). Both flags or neither.
-STATS_ONLY = "-DBE_TRACE_STATS_ONLY" in SETTINGS["m7_flags"]
-assert STATS_ONLY == ("-DBE_TRACE_STATS_ONLY" in SETTINGS["m4_flags"]), "BE_TRACE_STATS_ONLY on one core only"
+# P1 review: which bases are stats-only is typed here, not read from the build (a build that lost the flag on both cores
+# turned TraceStatsOnly into a skip and the records tests into passes); BaseFirmwareChecks compares it with both flag lists.
+STATS_ONLY = {"stock_161": False, "stock_168": False, "stock_171": True}[S.module]
 NO_RECORDS = "per-event trace records are off on this base (BE_TRACE_STATS_ONLY; TraceStatsOnly covers it)"
 M7_SP = S.OUR_M7_STACK_TOP if MOVED else S.M7_STACK_TOP          # the M7's initial MSP in this image
 M7_HEAP_TOP = S.OUR_M7_HEAP_END if MOVED else S.M7_HEAP_END      # its heap end = stack bottom in this image
@@ -518,6 +519,14 @@ class NativeFunctions(unittest.TestCase):
         self.assertTrue(M7_HEAP_TOP <= msp < M7_HEAP_TOP + 0x1260, hex(msp))
 
 
+class StatsOnlySwitch(unittest.TestCase):
+    def test_both_cores_are_built_as_typed_for_this_base(self):
+        """P1 review: the build's flags against this file's typed STATS_ONLY (1.7.1 only), each core on its own."""
+        for core in ("m7_flags", "m4_flags"):
+            with self.subTest(core=core):
+                self.assertEqual("-DBE_TRACE_STATS_ONLY" in SETTINGS[core], STATS_ONLY)
+
+
 @unittest.skipUnless(TRACE and STATS_ONLY, "per-event trace records are on in this image (1.6.x: NativeFunctions)")
 class TraceStatsOnly(unittest.TestCase):
     """P1 (1.7.1): the trace hooks and diag_put produce no per-event record (the P0 device run glitched the screen while
@@ -575,6 +584,32 @@ class TraceStatsOnly(unittest.TestCase):
         self.heartbeat(5)
         self.assertEqual(r32(self.u, RINGSTAT + 20), 6, "heartbeat (the first read and five more)")
         self.assertEqual(r32(self.u, M7H + 4), 0)
+
+    def test_the_hooks_do_not_reach_put(self):
+        """P1 review (surviving mutant C5: TRACE_PUT calling put() again, put()'s own gate still there): put() starts with
+        m4_ready(), which reads the M4 header's magic word. Stats-only, h_input and h_send read it never and h_ring once per
+        post (its ring statistics), whatever the event, so no hook pays for a put() call per event."""
+        u = self.u
+        self.heartbeat(1)
+        reads = []
+        u.hook_add(UC_HOOK_MEM_READ, lambda uc, acc, a, size, v, _: reads.append(a), begin=M4H, end=M4H + 3)
+        def n_reads(fn, *args):
+            del reads[:]
+            call(u, fn, *args)
+            return len(reads)
+        for t in (S.EV_PAD_PRESS, S.EV_PAD_PRESSURE, S.EV_PAD_RELEASE):
+            u.mem_write(self.EV, struct.pack("<6I", t, 0, 0, 3, 0x6800, 0))
+            with self.subTest(hook="h_input", type=hex(t)):
+                self.assertEqual(n_reads(SYM7["h_input"], 0x24071000, self.EV), 0)  # addr-ok: harness
+        for t in (0x5B, 0x5C, S.EV_TRACK_NOTE_ON, S.EV_OBJ_NOTE_ON, S.EV_PAD_PRESSURE):
+            u.mem_write(self.EV, bytes([t, 0, 0, 0]) + struct.pack("<5I", 0, 1, 2, 60, 100))
+            with self.subTest(hook="h_send", type=hex(t)):
+                self.assertEqual(n_reads(SYM7["h_send"], self.Q, self.EV, 0x08000001), 0)  # addr-ok: harness (lr)
+        u.mem_write(self.EV, bytes([0x5B]) + bytes(23))
+        with self.subTest(hook="h_ring"):
+            self.assertEqual(n_reads(SYM7["h_ring"], self.OBJ, self.EV), 1, "its ring statistics only")
+            w32(u, self.OBJ + 0x2360, 30); w32(u, self.OBJ + 0x2340, 14)        # an overwrite: recorded on 1.6.x
+            self.assertEqual(n_reads(SYM7["h_ring"], self.OBJ, self.EV), 1, "its ring statistics only")
 
     def test_queue_and_ring_are_stock(self):
         a = emu(CH10)

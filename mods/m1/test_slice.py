@@ -245,7 +245,7 @@ class Alignment(unittest.TestCase):
         if not SLICE_IN_AXI:
             self.assertIsNone(self.run_at(m4, ldr, D2 + 0x9A2), "1.6.1's D2 slice is Normal memory for the M4")
 
-    def test_m4_code_is_built_strict_align_on_1_6_8(self):
+    def test_compiler_flags_per_base(self):
         # S4+S5: 1.6.8 also compiles the recorded-word black-box log (-DBE_REC_WORD_LOG, m4_step.c / m4_diag.c); P0: 1.7.1
         # without it (its producer is in m4_step, not ported), with BE_REGION_UNTAKEN (the M4 reads no Region); P1: with
         # BE_TRACE_STATS_ONLY (no per-event trace records on 1.7.1)
@@ -254,6 +254,10 @@ class Alignment(unittest.TestCase):
         sys.path.insert(0, str(Path(__file__).resolve().parent))
         import build
         self.assertEqual(list(build.BASE_SETTINGS[S.module]["m4_flags"]), flags)
+        # P1 review: the M7's flags pinned the same way (a build that lost BE_TRACE_STATS_ONLY on the M7 only passed here)
+        m7 = {"stock_161": [], "stock_168": ["-DBE_NOTES_ABOVE_127", "-DBE_PLAY_COUNT_WRAP"],
+              "stock_171": ["-DBE_NOTES_ABOVE_127", "-DBE_PLAY_COUNT_WRAP", "-DBE_TRACE_STATS_ONLY"]}[S.module]
+        self.assertEqual(list(build.BASE_SETTINGS[S.module]["m7_flags"]), m7)
 
 
 class M7Cache:

@@ -48,7 +48,7 @@ A 1.7.1 build (`build.py --base ~/bento/stock-1.7.1/bento1.bin`) holds core, the
 per-event records, test_diag TraceStatsOnly) and, since P1, poly_cap + poly_at: its manifest leaves every other group
 out, so `run_suites` runs test_diag, test_slice, test_layout, test_clean_start and test_polyat (test_keys needs step
 since P0: its registry keys are step's). test_polyat TrackRegisters reads each poly cap site's track register from
-stock's code (1.7.1 moved three of them) and checks the stubs and build.py's witness against it. `--stock` finds `~/bento/stock-1.7.1/bento1.bin` by the manifest's
+stock's code (1.7.1 moved three of them) and checks the stubs and build.py's witness against it; PolyHook takes the External handler's (track, event, context) from stock's type-3 call the same way (build.py poly_site_witness). Which bases are stats-only is typed in test_diag (STATS_ONLY), not read from build.py, so a build that loses the flag fails (StatsOnlySwitch, TraceStatsOnly) instead of skipping. `--stock` finds `~/bento/stock-1.7.1/bento1.bin` by the manifest's
 `base_label`; on Windows pass it. The web patcher is 1.6.8's: `--changed` does not add test_web_patch on a 1.7.1 build
 (NOTE line), and `--web` on one is meaningless. `make_kit.py --test` builds 1.6.8 only.
 

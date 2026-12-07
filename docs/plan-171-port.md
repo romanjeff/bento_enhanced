@@ -211,6 +211,45 @@ Open after P1:
   [sp,#0x48] / sb; PAD_ON r4 / sb / r8 / r5; PAD_OFF r5 / sb / r8 / r6; ALL_OFF sb / r5 / fp / sl, skeptic M): fix and
   witness them before note0 is enabled. test_s3_m7 on 1.7.1 also needs the plugin feed (0x080A4220) executed or stubbed.
 
+### P1 review (2026-12-06: safety + test review, fixes; image unchanged, sha 729c781a...)
+Both reviews were reproduced (M) and the real test gaps fixed; no firmware byte changed (the rebuilt 1.7.1 image is the
+same 729c781a..., the five 1.6.x identity images unchanged).
+- **Fixed, stats-only asserted from typed values (test review, medium).** test_diag read BE_TRACE_STATS_ONLY from
+  build.py's own settings, so a build that lost it on both cores (mutant C1) skipped TraceStatsOnly and passed the
+  record tests. Now STATS_ONLY is typed per base in test_diag (1.7.1 only), StatsOnlySwitch checks each core's flag list
+  against it, and test_slice pins m7_flags too (test renamed test_compiler_flags_per_base). C1 now fails 9 tests.
+- **Fixed, surviving mutant C5 (hooks calling put() again).** TraceStatsOnly.test_the_hooks_do_not_reach_put counts
+  reads of the M4 header's magic word (put() starts with m4_ready()): h_input and h_send read it never, h_ring once per
+  post (its ring stats), an overwrite included. C5 now fails it.
+- **Fixed, POLY_SITE's arguments read from stock (test review, low).** build.py `poly_site_witness` decodes stock's own
+  type-3 call after POLY_SITE (all three bases: mov r2, r8; add r1, sp, #0x20; mov r0, r6; bl PAD_NOTE_OFF, M) and the
+  trampoline is built from those operands (same bytes); the build refuses another shape, a callee other than
+  PAD_NOTE_OFF, or a track / context outside r4-r11. PAD_NOTE_OFF joins the poly_at group. test_polyat PolyHook feeds
+  the handler stock's registers / offset (stock_poly_args, decoded independently), checks the trampoline's h_poly
+  arguments, and that the witness refuses changed track / context / callee. Mutants: trampoline r7 as track, or event
+  offset 0x24, each fail 2 tests.
+- **Fixed, resume target asserted (test review, low).** PolyHook.run_branch asserts the emulator stopped at
+  POLY_RESUME, so a wrong resume target is a failure with the address rather than an emulator error.
+- **No change, mutant figures (test review, low).** The "3 fail + 9 error" in P1's summary was a direct unittest count;
+  run_suites reports that mutant as 2 failures + 3 errors. Quote run_suites results.json from now on.
+- **Open, Region take race (safety, low, I).** The lazy first-note take (region_reserve, masked) can interleave with
+  stock's unmasked ext-pool bump (0x080A5D00: ldr left; subs; str left) if a note path ever preempts it between its
+  load and store; the stale write-back makes the pool end read 0xC6000000 again and a later region() re-takes and
+  zeroes the Region (owed / voice state lost: a possible extra or stuck note). Same design as 1.6.1; 1.7.1's plugin
+  manager is a new allocator caller. Later: take the Region from h_consume once the M4 is up (as 1.6.8's
+  m1_region_poll), or show no preempting context calls 0x080A5C00.
+- **Open, per-event work left in the stats-only trace (safety, low, S).** h_input still runs strike() / cap(), h_ring
+  m4_ready() + clean(RINGSTAT), h_send diag_sp. The P0 evidence ties the glitch to records being on, not proven to the
+  M4 formatting. The device run checks it; if it still glitches, bisect with BE_DISABLE=trace on P1.
+- **Open, owed Off counted even when msg_send drops it (safety, low, unchanged from 1.6.x).** h_note increments
+  owed[note] for each synthetic Off whether or not msg_send queued it (drops silently at [q+0x600] > 0x3F); a later real
+  Off for that note is then swallowed (stuck external note). Changing it changes 1.6.x bytes (shared m7_polyat.c), so
+  not now. Device: a dense-chord stress (pads + sequencer at the cap, then stop) in the stuck-note check. Later: count
+  owed only when [q+0x600] grew.
+- Pre-existing, not P1's: on the 1.6.1 default identity build, test_diag (7: M4EndToEnd crash history / progress /
+  stall / overflow / RTC header, ReadinessDiagnostics x2) and test_slice StackHeapShift fail identically with HEAD
+  5dfa8ff's tests (1.6.1 is not a release base; 1.6.8 and 1.7.1 pass).
+
 ## Plugins
 Prototypes (SDK work copy `bento_mods\plugin SDK\work\`, all pass `mpsdk test`/`build`, each independently reviewed;
 CPU is emulated instr/sample against a 500-cycle budget, pending device CPI):

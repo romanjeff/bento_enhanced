@@ -371,7 +371,7 @@ GROUP_NAMES = {
     "poly_at": ("EV_VOICE_PRESSURE", "POLY_RESUME", "POLY_SITE", "M4MIDI_BEGIN", "M4MIDI_STATUS",
                 "M4MIDI_CHANNEL", "M4MIDI_DATA", "M4MIDI_SEND", "M4MIDI_RESULT", "M4MIDI_DONE", "M4_LOOP",
                 "M4_NOTE_ON_CASE", "MIDI_JT", "EV_MIDI_POLY_AT", "MIDI_JT_FIRST", "EV_MIDI_CHAN_AT", "M4_NOTE_ON_END",
-                "M4MIDI_SINK"),
+                "M4MIDI_SINK", "PAD_NOTE_OFF"),
     "inta_curve": ("BUS_POST",),
     "inta_live": ("LIVE_SITE", "BUS_POST"),
     "retrig": ("NOTE_ROUTE", "RETRIG_ACCEPT_SITE", "RETRIG_EMIT_SITE"),
@@ -1539,8 +1539,9 @@ def build(base_img, out):
             t = M7_TRAMP + len(tramps)
             head = asm(f"cmp r3, #{S.EV_VOICE_PRESSURE:#x}", t)
             head += bcond_w("ne", t + len(head), S.POLY_RESUME)          # not ours -> stock path
+            track, ev_off, ctx = poly_site_witness(base_img)            # stock's own type-3 call says where they are
             poly_src = ("push.w {r0, r1, r2, r3, r12, lr}; mrs r12, apsr; push.w {r12, lr}; "
-                        "mov r0, r6; add r1, sp, #0x40; mov r2, r8; "   # event was at sp+0x20; we pushed 0x20
+                        f"mov r0, {track}; add r1, sp, #{ev_off + 0x20:#x}; mov r2, {ctx}; "   # we pushed 0x20
                         f"bl {s7['h_poly']:#x}; "
                         "pop.w {r12, lr}; msr apsr_nzcvq, r12; pop.w {r0, r1, r2, r3, r12, lr}; "
                         f"b.w {S.POLY_RESUME:#x}")
@@ -2830,6 +2831,35 @@ def note_site_witness(base_img, site, reg, what, span=0x40, last=16):
     if set(seen) != {0x31, 0x32} or any(v != {want} for v in seen.values()):
         raise SystemExit(f"{what} {site:#x}: the stub passes {reg} as the track, but stock reads the event's port / channel "
                          f"from {dict((hex(k), sorted(v)) for k, v in seen.items()) or 'nothing'} before the site")
+
+
+POLY_ARG_REGS = ("r4", "r5", "r6", "r7", "r8", "r9", "r10", "r11")
+def poly_site_witness(base_img, s=None, span=0x10):
+    """P1 review: where the External handler keeps the track, the event and the context its note producers take, read from
+    stock's own type-3 path right after POLY_SITE (every base so far: mov r2, r8; add r1, sp, #0x20; mov r0, r6;
+    bl PAD_NOTE_OFF), not assumed: h_poly gets the same (track, event, context) the pad Note Off gets. Returns (track
+    register, event offset from sp, context register); refuses unless r0/r1/r2 are set exactly that way (track and context
+    in r4-r11, which our push leaves alone) before a bl to PAD_NOTE_OFF."""
+    from capstone import Cs, CS_ARCH_ARM, CS_MODE_THUMB as CT, CS_MODE_MCLASS
+    md = Cs(CS_ARCH_ARM, CT | CS_MODE_MCLASS)
+    s = s or S                                                  # tests pass their own table
+    at = s.POLY_SITE + 4
+    args = {}                                                   # r0/r1/r2 -> (mnemonic, source operand)
+    for i in md.disasm(bytes(base_img[at - BASE:at - BASE + span]), at):
+        if i.mnemonic == "bl":
+            if int(i.op_str.lstrip("#"), 16) == s.PAD_NOTE_OFF and set(args) == {"r0", "r1", "r2"}:
+                (m0, track), (m1, ev), (m2, ctx) = args["r0"], args["r1"], args["r2"]
+                track, ctx = REG_ALIAS.get(track, track), REG_ALIAS.get(ctx, ctx)
+                ev = re.fullmatch(r"sp, #(0x[0-9a-f]+|\d+)", ev)
+                if (m0, m1, m2) == ("mov", "add", "mov") and ev and track in POLY_ARG_REGS and ctx in POLY_ARG_REGS:
+                    return track, int(ev.group(1), 0), ctx
+            break
+        dst, _, src = i.op_str.partition(",")
+        if i.mnemonic not in ("mov", "add") or dst not in ("r0", "r1", "r2") or dst in args:
+            break
+        args[dst] = (i.mnemonic, src.strip())
+    raise SystemExit(f"POLY_SITE {s.POLY_SITE:#x}: stock's type-3 path is not mov r0, TRACK; add r1, sp, #EV; mov r2, CTX; "
+                     f"bl PAD_NOTE_OFF ({s.PAD_NOTE_OFF:#x}): h_poly's arguments are not known on this base")
 
 
 def check_native_note_on(base_img):
