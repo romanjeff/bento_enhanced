@@ -333,9 +333,13 @@ BEHAVIOUR = {
         # the step count wraps after 256 steps (play count), with a loop-boundary call: restart + 1
         LOOP_CALLS_COUNT_MODE_320=2,
     ),
-    # P1 (1.7.1): only what poly_cap / poly_at read (test_polyat). NOTE_OFF_TIMING and LOOP_CALLS_COUNT_MODE_320 are not
-    # measured on 1.7.1 yet (P2, with retrig / cond_engine): left out, so test_s3_m7 cannot run on 1.6.8's values.
+    # P1 (1.7.1): PAD_NOTE_MAX (test_polyat). P2 (retrig / cond_engine): NOTE_OFF_TIMING and LOOP_CALLS_COUNT_MODE_320,
+    # measured on 1.7.1 by a reviewer and a skeptic (SEQ_PLAYER 0x08062260 = 1.6.8 0x08060500, 642/642 masked instructions).
     "stock_171": dict(
         PAD_NOTE_MAX=163,                 # 0x080A7BA6 cmp r0, #0xa3; movge r0, #0xa3 (9/9 instructions = 1.6.8 0x080A25E0)
+        # 0x080626C0 subs r2, r2, r0 (off - block start); 0x080626CA bic.w r2, r2, r2, asr #31; bl 0x08061E80 at 0x080626D6
+        NOTE_OFF_TIMING="offset",
+        # 0x08062840 cmp r3, #0xff; ble.w; bl 0x08063C00; b 0x08062484 (back into COND_LOOP_CALL_1): restart + 1 wrap
+        LOOP_CALLS_COUNT_MODE_320=2,
     ),
 }

@@ -29,6 +29,7 @@ ACCEPT, AFTER_ACCEPT, EMIT, AFTER_EMIT = S.RETRIG_ACCEPT_SITE, S.RETRIG_ACCEPT_S
 
 OUT = Path(sys.argv[2])
 IMG = (OUT / "bento1.bin").read_bytes()
+STOCK = Path(sys.argv[1]).read_bytes()
 
 WORD = (0xB5 << 24) | (3 << 13) | ((4 + 1) << 9) | ((-60) & 0xFF)   # 3 hits, 1/16T, -60 %
 
@@ -215,6 +216,98 @@ class RetrigMidi(unittest.TestCase):
         g.accept(g.t1, pad=15, tick=1000); g.emit(g.t1, 0, 1000)
         self.assertEqual(self.midi(g), [])
         self.assertEqual(len(g.hits()), 3, "internal hits unchanged")
+
+    # P2 (1.7.1): with note0 left out, a hit of a stored note 0 goes to MIDI as stock's drum note (BE_MSENT_DRUM_MAP; stock's
+    # note_route maps the step itself the same way: pad <= 7 +0x2C, <= 15 +0x1C, else 0x34). Typed per base, not read
+    # from build.py: 1.6.1 (note0 left out, no map) keeps note 0; 1.6.8 builds note0 (m1_note0_sent).
+    NOTE0_MAP = {"stock_171": True, "stock_161": False}
+
+    def test_note0_hits_go_out_as_stocks_drum_note(self):
+        if S.module not in self.NOTE0_MAP:
+            self.skipTest("note0 is built on this base (m1_note0_sent picks the hit's note)")
+        for pad, drum in ((3, 0x2C + 3), (12, 0x1C + 12), (20, 0x34)):
+            g = Rig(); g.accept(g.t1, pad=pad, tick=1000, note=0, word=WORD); g.emit(g.t1, 0, 1000)
+            want = drum if self.NOTE0_MAP[S.module] else 0
+            self.assertEqual({e[2] for e in self.midi(g)}, {want}, f"pad {pad}")
+            self.assertEqual([c["note"] for c in g.calls], [0] * 4, "note_route still gets the stored note")
+
+
+class StockFrame(unittest.TestCase):
+    """P2: the hooks against stock's own code, not frames the test builds. build.py m7_engine_witness reads the frames,
+    registers and offsets from the base image at every build; here it must pass on this base and refuse a base where one
+    of them moved (mutants of the stock image). Then stock's own argument setup before RETRIG_ACCEPT_SITE runs into our
+    stub, from a frame laid out as the processor lays it out (router [sp, #0x80], pad [sp, #0x2a], tick64 sp+0x20, step
+    word sp+0x3C, track r8, note r4, velocity fp, clock r6)."""
+    @classmethod
+    def setUpClass(cls):
+        import build
+        cls.b = build
+        cls.flags = build.BASE_SETTINGS[S.module]["m7_flags"]
+
+    def witness(self, img):
+        self.b.m7_engine_witness(img, {"cond_engine", "retrig"}, s=S, flags=self.flags)
+
+    def test_witness_passes_on_this_base(self):
+        self.witness(STOCK)
+
+    def mutate(self, at, src):
+        img = bytearray(STOCK)
+        code = self.b.asm(src, at)
+        img[at - BASE:at - BASE + len(code)] = code
+        return bytes(img)
+
+    def before(self, site, n):
+        return self.b._ins_before(self.b._thumb(), STOCK, site, 0x40)[-n:]
+
+    def test_witness_refuses_a_moved_register_or_offset(self):
+        acc = dict((t, a) for a, t in self.before(S.RETRIG_ACCEPT_SITE, 12))
+        gate = S.COND_GATE_SITE
+        nr = dict((t, a) for a, t in self.b._ins(self.b._thumb(), STOCK, S.NOTE_ROUTE, 0x60))
+        t8 = next(t.split(",")[0][6:] for t in nr if t.startswith("add.w") and t.endswith("r0, #0x8000"))
+        mutants = [
+            ("accept passes r5 as the track", acc["mov r0, r8"], "mov r0, r5"),
+            ("accept reads the pad from [sp, #0x2c]", acc["ldrh.w r3, [sp, #0x2a]"], "ldrh.w r3, [sp, #0x2c]"),
+            ("the router moved to [sp, #0x84]", acc["ldr r3, [sp, #0x80]"], "ldr r3, [sp, #0x84]"),
+            ("the gate compares with 0x63", gate + 0x12, "cmp r3, #0x63"),
+            ("the gate loads another byte", gate, "ldrb.w r3, [sp, #0x2b]"),
+            ("the processor's track register is rewritten", S.RETRIG_EMIT_SITE + 0xC, "mov r8, r5"),
+            ("the MIDI-out byte moved", nr[f"ldrb.w r3, [{t8}, #0x6d1]"], f"ldrb.w r3, [{t8}, #0x6d3]"),
+            ("the internal-sound byte moved", nr[f"ldrb.w r3, [{t8}, #0x6d2]"], f"ldrb.w r3, [{t8}, #0x6d4]"),
+            ("the MIDI queue moved", nr["add.w r0, r3, #0x7c8"], "addw r0, r3, #0x7cc"),
+        ]
+        loops = self.b.thumb_branch_callers(STOCK, S.COND_LOOP_SITE)
+        l2 = dict((t, a) for a, t in self.before(loops[1][0], 4))
+        mutants.append(("a loop boundary call passes r4", l2["mov r0, r5"], "mov r0, r4"))
+        if "-DBE_PLAY_COUNT_WRAP" in self.flags:
+            c1 = dict((t, a) for a, t in self.before(S.COND_LOOP_CALL_1, 11))
+            mutants.append(("the count-on flag moved", c1["ldrb.w r2, [r5, #0x30]"], "ldrb.w r2, [r5, #0x31]"))
+            mutants.append(("the count moved", c1["ldr r3, [r5, #0x14]"], "ldr r3, [r5, #0x18]"))
+        for what, at, src in mutants:
+            with self.subTest(what):
+                img = self.mutate(at, src)
+                md = self.b._thumb()                               # the mutant keeps the instruction boundaries
+                self.assertEqual(self.b._ins(md, img, at, 8)[1][0], self.b._ins(md, STOCK, at, 8)[1][0], what)
+                with self.assertRaises(SystemExit, msg=what):
+                    self.witness(img)
+
+    def test_stock_argument_setup_reaches_route_and_burst(self):
+        g = Rig()
+        u, start = g.u, self.before(S.RETRIG_ACCEPT_SITE, 12)[0][0]
+        frame = 0x2407D000                                    # addr-ok: harness (the processor's sp)
+        u.mem_write(frame, bytes(0x90))
+        w32(u, CLOCK, 1000)
+        w32(u, frame + 0x80, ROUTER)                          # the processor's 5th argument
+        u.mem_write(frame + 0x2A, struct.pack("<H", 15))      # the record's pad
+        w32(u, frame + 0x20, 1000); w32(u, frame + 0x24, 0)   # tick64
+        w32(u, frame + 0x3C, WORD)                            # the record's step word (3 hits, 1/16T, -60 %)
+        for r, v in ((UC_ARM_REG_R8, g.t1), (UC_ARM_REG_R4, 36), (UC_ARM_REG_R11, 100), (UC_ARM_REG_R6, CLOCK),
+                     (UC_ARM_REG_SP, frame)):
+            u.reg_write(r, v)
+        u.emu_start(start | 1, S.RETRIG_ACCEPT_SITE + 4, count=200000)
+        self.assertEqual(u.reg_read(UC_ARM_REG_SP), frame)
+        self.assertEqual(g.calls, [dict(track=g.t1, note=36, vel=100, timing=0, pad=15, router=ROUTER, midi=1)])
+        g.emit(g.t1, 0, 1000)
+        self.assertEqual(g.hits(), [(160, 80), (320, 60), (480, 40)])
 
 
 class CurvePlayback(unittest.TestCase):
@@ -435,6 +528,8 @@ class CurveChannelMode(unittest.TestCase):
         self.pb.emit(g, g.t1, 0, 40, 1010)
         self.assertEqual([x[1] for x in g.sent], [0x5F])
 
+@unittest.skipIf("inta_curve" in json.loads((OUT / "manifest.json").read_text()).get("omitted", []),
+                 "inta_curve is left out of this image (-DBE_NO_INTA_CURVE: curve_start plays no internal curve)")
 class CurveInternal(unittest.TestCase):
     """M2-2b: a recorded curve on an internal instrument track posts stock's live
     pressure event {0x0E, 0, key, note, value} through the engine bus (the router

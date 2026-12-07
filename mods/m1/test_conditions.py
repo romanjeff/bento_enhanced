@@ -180,6 +180,23 @@ class Hooks(unittest.TestCase):
         self.assertEqual(res[0][1], res[1][1], "pushed frame identical to stock")
         self.assertEqual(r32(res[1][2], COUNTERS), SEQ, "pass counted")
 
+    # P2: on 1.6.8 / 1.7.1 (BE_PLAY_COUNT_WRAP, typed here) the loop trampoline passes the caller's lr: the count-on mode's
+    # 256-step wrap through COND_LOOP_CALL_1 (flag +0x30 set, count >= 0) is not a pass; any other boundary is.
+    PLAY_COUNT_WRAP = {"stock_161": False, "stock_168": True, "stock_171": True}
+
+    def test_count_on_wrap_is_not_a_pass(self):
+        if not self.PLAY_COUNT_WRAP[S.module]:
+            self.skipTest("1.6.1 has no count-on wrap")
+        for lr, flag, count, counted in ((S.COND_LOOP_CALL_1 + 4, 1, 5, False), (S.COND_LOOP_CALL_1 + 4, 1, -1, True),
+                                         (S.COND_LOOP_CALL_1 + 4, 0, 5, True), (0x08061000, 1, 5, True)):  # addr-ok: harness
+            with self.subTest(lr=hex(lr), flag=flag, count=count):
+                u = emu(IMG)
+                u.mem_write(SEQ + 0x30, bytes([flag])); w32(u, SEQ + 0x14, count)
+                u.reg_write(UC_ARM_REG_R0, SEQ); u.reg_write(UC_ARM_REG_SP, STACK); u.reg_write(UC_ARM_REG_LR, lr | 1)
+                u.emu_start(S.COND_LOOP_SITE | 1, S.COND_LOOP_SITE + 4, count=200000)
+                self.assertEqual(r32(u, COUNTERS), SEQ if counted else 0)
+
+
 @unittest.skipUnless(COND_UI, S4)
 class M4UI(unittest.TestCase):
     """Since v3.3 conditions have their own encoder: the probability list is stock's."""

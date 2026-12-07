@@ -106,12 +106,16 @@ BASE_SETTINGS = {
     # stack minimums, D0 and ring stats, and the poly counters (diag_stat) stay.
     # BE_ALLOC_ATOMIC (m4_diag.c init): the black box's two bump allocations run with interrupts masked (1.7.1's plugin
     # manager also allocates from that unlocked allocator around boot; test_layout AllocAtomic).
-    "stock_171": dict(version="5.01", proven_max=0x19FE98,
+    # P2 (docs/plan-171-port.md, P2 section): cond_engine + retrig (M7) and cond_ui (the M4 probability-editor clamps);
+    # m7_engine_witness reads the hooks' frames / registers / offsets from stock's code. step (the only way users enter
+    # conditions and retrigs) stays out until Jeff decides how it is ported (P2 section). BE_MSENT_DRUM_MAP (m7_retrig.c):
+    # with note0 left out, a retrig MIDI hit of a stored note 0 goes out as stock's drum note, like the step itself.
+    "stock_171": dict(version="5.02", proven_max=0x19FE98,
                       m4_flags=("-mstrict-align", "-DBE_REGION_UNTAKEN", "-DBE_ALLOC_ATOMIC", "-DBE_TRACE_STATS_ONLY"),
-                      m7_flags=("-DBE_NOTES_ABOVE_127", "-DBE_PLAY_COUNT_WRAP", "-DBE_TRACE_STATS_ONLY"),
-                      groups=("trace", "bbox", "poly_cap", "poly_at"),
-                      default_off=("stall", "irq30", "retrig", "cond_engine", "nmod", "inta_curve",
-                                   "inta_live", "cond_ui", "step", "hold", "mx", "analog", "drums", "note0"),
+                      m7_flags=("-DBE_NOTES_ABOVE_127", "-DBE_PLAY_COUNT_WRAP", "-DBE_TRACE_STATS_ONLY", "-DBE_MSENT_DRUM_MAP"),
+                      groups=("trace", "bbox", "poly_cap", "poly_at", "cond_engine", "retrig", "cond_ui"),
+                      default_off=("stall", "irq30", "nmod", "inta_curve",
+                                   "inta_live", "step", "hold", "mx", "analog", "drums", "note0"),
                       omit_off=("drums",),
                       m4_note_on=dict(msg="add r5, sp, #4; ", ch="r9", note="r6", val="r4", port="r7", sink="r4", sink_lit=True),
                       note_regs=dict(POLYCAP_SEQ_ON_SITE="r5", POLYCAP_PAD_OFF_SITE="r5", POLYCAP_ALL_OFF_SITE="r9"),
@@ -374,10 +378,13 @@ GROUP_NAMES = {
                 "M4MIDI_SINK", "PAD_NOTE_OFF"),
     "inta_curve": ("BUS_POST",),
     "inta_live": ("LIVE_SITE", "BUS_POST"),
-    "retrig": ("NOTE_ROUTE", "RETRIG_ACCEPT_SITE", "RETRIG_EMIT_SITE"),
+    "retrig": ("NOTE_ROUTE", "RETRIG_ACCEPT_SITE", "RETRIG_EMIT_SITE", "COND_GATE_SITE", "COND_SKIP", "TICK_TO_OFFSET",
+               "MSG_SEND"),   # P2: m7_engine_witness reads the processor's frame (shared with the gate) and note_route's body
     "nmod": ("NM_OFF_SITE_1", "NM_OFF_SITE_2", "NM_NOTE_OFF", "NM_ALL_OFF"),
     "stall": ("STALL_PROGRESS_SITE", "WD_REFRESH", "STALL_CHECK_SITE", "MSG_PUMP", "SYSTICK_HANDLER", "HAL_INCTICK"),
-    "cond_engine": ("COND_GATE_SITE", "COND_SKIP", "COND_LOOP_SITE"),
+    "cond_engine": ("COND_GATE_SITE", "COND_SKIP", "COND_LOOP_SITE",
+                    "RETRIG_EMIT_SITE", "RETRIG_ACCEPT_SITE", "COND_LOOP_CALL_1", "RAMCHK_D2A", "D2_SLICE",
+                    "D2_SLICE_END", "RAMCHK_AXI", "RAMCHK_AXI_END", "RAMCHK_D2B"),   # P2: m7_engine_witness
     "cond_ui": ("PROB_SHOW_PIANO_SITE", "PROB_SHOW_DRUM_SITE", "PROB_PIANO_REF_SITE", "PROB_PIANO_REF_BACK",
                 "PROB_PIANO_REF_SHA", "PROB_PIANO_EDIT_SITE", "PROB_PIANO_EDIT_BACK", "PROB_PIANO_EDIT_SHA"),
     "irq30": ("M4_WD_SUPERVISOR", "M4_WD_SITE"),
@@ -1471,6 +1478,10 @@ def build(base_img, out):
     global GUARD_WINDOWS
     GUARD_WINDOWS = tuple(BANK1_SLOTS) + ((window,) if synth else ())
     check_sites(base_img, S)
+    for g in ("cond_engine", "retrig"):                   # P2: the hooks' frames / registers / offsets, from stock's code
+        if inc(g):
+            with S.group(g):
+                m7_engine_witness(base_img, {g})
     out.mkdir(parents=True, exist_ok=False)
     img = bytearray(base_img)
     writes = []
@@ -2860,6 +2871,213 @@ def poly_site_witness(base_img, s=None, span=0x10):
         args[dst] = (i.mnemonic, src.strip())
     raise SystemExit(f"POLY_SITE {s.POLY_SITE:#x}: stock's type-3 path is not mov r0, TRACK; add r1, sp, #EV; mov r2, CTX; "
                      f"bl PAD_NOTE_OFF ({s.PAD_NOTE_OFF:#x}): h_poly's arguments are not known on this base")
+
+
+# ---- P2 (docs/plan-171-port.md, "P2 as built"): stock-derived witnesses for the M7 condition / retrigger hooks.
+# The hooks' frames, registers and struct offsets were re-measured on 1.7.1 by two reviewers; these checks read the same
+# facts from the base's own code at every build (every base: 1.6.1 / 1.6.8 / 1.7.1 have the same shapes), so a base whose
+# compiler moved one of them refuses to build instead of building with 1.6.x's assumption (the P1 lesson).
+def thumb_branch_callers(img, target, lo=BASE, hi=AUX_END):
+    """Every T32 bl / b.w (T4) in [lo, hi) whose target is `target`: [(address, 'bl' | 'b.w')]. Decoded at every halfword
+    (a stray match inside data would only add a caller, which makes the checks below stricter, never weaker)."""
+    out, o_hi = [], min(hi, BASE + len(img)) - BASE - 4
+    for o in range(lo - BASE, o_hi, 2):
+        h1, h2 = struct.unpack_from("<HH", img, o)
+        if h1 >> 11 != 0x1E or (h2 & 0xD000) not in (0xD000, 0x9000):
+            continue
+        s = (h1 >> 10) & 1
+        imm = (s << 24) | ((1 - (((h2 >> 13) & 1) ^ s)) << 23) | ((1 - (((h2 >> 11) & 1) ^ s)) << 22) \
+            | ((h1 & 0x3FF) << 12) | ((h2 & 0x7FF) << 1)
+        if BASE + o + 4 + (imm - (1 << 25) if s else imm) == target:
+            out.append((BASE + o, "bl" if (h2 & 0xD000) == 0xD000 else "b.w"))
+    return out
+
+
+def _thumb():
+    from capstone import Cs, CS_ARCH_ARM, CS_MODE_THUMB as CT, CS_MODE_MCLASS
+    return Cs(CS_ARCH_ARM, CT | CS_MODE_MCLASS)
+
+
+def _ins(md, img, at, n):
+    """[(address, 'mnemonic op_str')] for n bytes from at."""
+    return [(i.address, f"{i.mnemonic} {i.op_str}".strip()) for i in md.disasm(bytes(img[at - BASE:at - BASE + n]), at)]
+
+
+def _ins_before(md, img, site, span=0x40):
+    """The instructions in [site - span, site), decoded from the first start whose stream ends exactly at the site."""
+    for start in range(site - span, site, 2):
+        ins = list(md.disasm(bytes(img[start - BASE:site - BASE]), start))
+        if ins and sum(i.size for i in ins) == site - start:
+            return [(i.address, f"{i.mnemonic} {i.op_str}".strip()) for i in ins]
+    raise SystemExit(f"{site:#x}: no instruction stream ends here")
+
+
+def _target(text):
+    return int(text.rsplit("#", 1)[1], 16)
+
+
+def m7_engine_witness(base_img, groups, s=None, flags=None):
+    """P2: refuse the build unless stock's own code still has what the cond_engine / retrig trampolines and m7_conditions.c
+    / m7_retrig.c assume (groups: the subset of {"cond_engine", "retrig"} being built; s / flags: tests pass their own)."""
+    s = s or S
+    flags = BASE_SETTINGS[s.module]["m7_flags"] if flags is None else flags
+    md = _thumb()
+
+    def fail(msg):
+        raise SystemExit(f"M7 engine witness ({s.label}): {msg}")
+
+    def expect(at, want, what):
+        got = [t for _, t in _ins(md, base_img, at, 4 * len(want) + 4)][:len(want)]
+        for g, w in zip(got, want):
+            if not re.fullmatch(w, g):
+                fail(f"{what} at {at:#x}: stock has {got}, expected {want}")
+        if len(got) < len(want):
+            fail(f"{what} at {at:#x}: only {got}")
+        return got
+
+    # -- the timed-note processor (RETRIG_EMIT_SITE): the frame both hooks read
+    P, gate = s.RETRIG_EMIT_SITE, s.COND_GATE_SITE
+    body = []
+    for a, t in _ins(md, base_img, P, 0x800):
+        if body and t.startswith("push"):
+            break                                               # the next function
+        body.append((a, t))
+    if not body or body[-1][0] < gate + 0x18:
+        fail("the processor does not reach the gate")
+    head = [t for _, t in body[:9]]
+    m = re.fullmatch(r"push\.w \{r4, r5, r6, r7, r8, sb, sl, fp, lr\}", head[0])
+    if not m or head[1] != "add.w sb, r0, #0x8000" or not re.fullmatch(r"sub sp, #0x5c", head[2]) \
+            or "mov r8, r0" not in head or "mov r6, r1" not in head:
+        fail(f"processor entry {P:#x} is {head}: not push {{r4-r11,lr}}; add.w sb, r0, #0x8000; sub sp, #0x5c; mov r8, r0; "
+             f"mov r6, r1 (track r8, clock r6, frame 0x80: the router at [sp, #0x80])")
+    # r8 / r6: written only at the entry, up to the accept call; sb: track + 0x8000, clobbered only by the record
+    # compaction loop (ldrb.w / ldrh.w sb, [r3, ...]) and restored by mov sb, r2 before every way into the gate block
+    entry = {"add.w sb, r0, #0x8000", "mov r8, r0", "mov r6, r1"}
+    plain = ("str", "cmp", "cmn", "tst", "b", "cb", "it", "push", "pop", "vst", "nop")
+    sb_last, sb_restores = "entry", 0
+    for k, (a, t) in enumerate(body):
+        mn, dst = t.split(" ", 1)[0], t.split(" ", 1)[-1].split(",")[0]
+        if k < 9 and t in entry:
+            continue
+        if a == gate - 4 and sb_last not in ("entry", "mov sb, r2"):
+            fail(f"the gate block {gate - 4:#x} is entered by fall-through with sb = {sb_last!r}")
+        if re.match(r"b|cb", mn) and t.endswith(f"#{gate - 4:#x}") and sb_last not in ("entry", "mov sb, r2"):
+            fail(f"{a:#x} branches to the gate block with sb = {sb_last!r}, not the track + 0x8000")
+        if mn.startswith(plain):
+            continue
+        if dst in ("r6", "r8") and a <= s.RETRIG_ACCEPT_SITE:
+            fail(f"{a:#x} {t}: the processor rewrites {dst} before the hooks (r8 = track, r6 = clock)")
+        if dst == "sb":
+            if t == "mov sb, r2":
+                sb_restores += 1
+            elif not re.fullmatch(r"ldr[bh]\.w sb, \[r3, #0x[0-9a-f]+\]", t):
+                fail(f"{a:#x} {t}: an unexpected sb write in the processor")
+            sb_last = t
+    pre = [t for a, t in body if a < gate - 4]
+    if not sb_restores or not {"mov r2, sb", "str r2, [sp, #0x10]", "ldr r2, [sp, #0x10]"} <= set(pre):
+        fail("the processor's sb save / restore around the record compaction (mov r2, sb; [sp, #0x10]; mov sb, r2) is gone")
+    if not any(re.fullmatch(r"str r\d, \[sp, #0x20\]", t) for t in pre) or not any(re.fullmatch(r"str r\d, \[sp, #0x24\]", t) for t in pre):
+        fail("no tick64 stores to [sp, #0x20] / [sp, #0x24] before the gate (retrig_accept / curve_start read them)")
+
+    # -- the record: COND_SKIP's index + 1 block fetches it to sp+0x28 (prob +1 = sp+0x29, length +8, word +0x14 = sp+0x3C)
+    skip = expect(s.COND_SKIP, [r"ldr\.w r0, \[sb, #0x6c0\]", r"b #0x[0-9a-f]+"], "COND_SKIP")
+    expect(_target(skip[1]), [r"ldr r3, \[r0, #0x10\]", r"adds r3, #1", r"str r3, \[r0, #0x10\]", r"add r1, sp, #0x28",
+                              r"adds r0, #8", r"bl #0x[0-9a-f]+"], "COND_SKIP's next-record block")
+
+    if "cond_engine" in groups:
+        g = expect(gate - 4, [r"ldrh\.w fp, \[sp, #0x3a\]", r"ldrb\.w r3, \[sp, #0x29\]", r"cmp\.w fp, #0",
+                              r"add\.w r3, r3, #-1", r"it eq", r"moveq\.w fp, #0x64", r"cmp r3, #0x62", r"bls\.w #0x[0-9a-f]+"],
+                   "COND_GATE_SITE")
+        roll = _ins(md, base_img, _target(g[7]), 0x30)
+        k = next((i for i, (_, t) in enumerate(roll) if t == "ldrb.w r3, [sp, #0x29]"), None)
+        if not roll[0][1].startswith("bl ") or k is None or [t for _, t in roll[k + 1:k + 3]] != \
+                ["cmp r0, r3", f"ble.w #{gate + 0x18:#x}"] or not re.fullmatch(r"b #0x[0-9a-f]+", roll[k + 3][1]):
+            fail(f"the roll at {roll[0][0]:#x} is not bl rand; ...; ldrb.w r3, [sp, #0x29]; cmp r0, r3; ble.w play; b skip")
+        if _target(roll[k + 3][1]) != s.COND_SKIP:
+            fail(f"the roll's fail branch goes to {_target(roll[k + 3][1]):#x}, not COND_SKIP {s.COND_SKIP:#x}")
+        calls = thumb_branch_callers(base_img, s.COND_LOOP_SITE)
+        if len(calls) != 2 or any(k != "bl" for _, k in calls):
+            fail(f"COND_LOOP_SITE {s.COND_LOOP_SITE:#x} callers {calls}: expected exactly two bl")
+        for a, _ in calls:
+            if "mov r0, r5" not in [t for _, t in _ins_before(md, base_img, a)[-4:]]:
+                fail(f"the loop boundary call at {a:#x} does not pass r5 (the player's track) in r0")
+        player = next((a for a in range(calls[0][0] & ~1, calls[0][0] - 0x400, -2)
+                       if bytes(base_img[a - BASE:a - BASE + 4]) == bytes.fromhex("2de9f04f")), None)
+        if player is None:
+            fail("no player entry (push.w {r4-r11,lr}) before the loop boundary calls")
+        pl = [t for _, t in _ins(md, base_img, player, 0x700)]
+        if "mov r5, r0" not in pl[:12] or "add.w sl, r5, #0x8000" not in pl or "ldr r3, [r5, #0xc]" not in pl:
+            fail(f"the player {player:#x} lost mov r5, r0 / add.w sl, r5, #0x8000 / ldr r3, [r5, #0xc] (cond's seq +0x0C)")
+        i = next((i for i, t in enumerate(pl) if t == "str.w r3, [sl, #0x6c0]"), None)
+        if i is None or "mov.w r3, #-1" not in pl[i:i + 8] or "str r3, [r5, #0x14]" not in pl[i:i + 10]:
+            fail("the player's clip swap (str.w [sl, #0x6c0]) is not followed by the restart count -1 into [r5, #0x14]")
+        if "-DBE_PLAY_COUNT_WRAP" in flags:
+            c1 = s.COND_LOOP_CALL_1
+            if c1 not in [a for a, _ in calls]:
+                fail(f"COND_LOOP_CALL_1 {c1:#x} is not a loop boundary call")
+            pre1 = [t for _, t in _ins_before(md, base_img, c1, 0x30)][-11:]
+            want = [r"ldr r3, \[r5, #0x14\]", r"adds r3, #1", r"cmp r\d, r3", r"bgt\.w #0x[0-9a-f]+", r"ldrb\.w r2, \[r5, #0x30\]",
+                    r"cmp r2, #0", r"bne\.w #0x[0-9a-f]+", r"ldr r3, \[sp, #0x14\]", r"mov r2, \w+", r"ldr r1, \[sp, #0x10\]",
+                    r"mov r0, r5"]
+            if len(pre1) != len(want) or not all(re.fullmatch(w, t) for w, t in zip(want, pre1)):
+                fail(f"COND_LOOP_CALL_1 {c1:#x} is not preceded by the count (+0x14) / count-on flag (+0x30) test: {pre1}")
+            wrap = _ins(md, base_img, _target(pre1[6]), 0x14)
+            if [t for _, t in wrap[:1]] != ["cmp r3, #0xff"] or not wrap[1][1].startswith("ble.w") \
+                    or not wrap[5][1].startswith("bl ") or wrap[6][1] != f"b #{c1 - 8:#x}":
+                fail(f"the count-on wrap at {wrap[0][0]:#x} is not cmp r3, #0xff; ble.w; ...; bl WRAP; b CALL_1's setup")
+            for a, t in _ins(md, base_img, _target(wrap[5][1]), 0x300):
+                if t.startswith("push") and a > _target(wrap[5][1]):
+                    break
+                if re.match(r"str\S* .*\[r\d+, #0x14\]", t):
+                    fail(f"the wrap function writes {t} at {a:#x}: cond_loop's count >= 0 filter assumes it leaves +0x14")
+        if not s.has("RAMCHK_D2A"):                             # BOOT_GEN() is 1: only the clean start resets the counters
+            lo, hi = s.D2_SLICE + 0x660, s.D2_SLICE + 0x880
+            if not any(a <= lo and hi <= b for a, b in clean_ranges(s)):
+                fail(f"the condition counters {lo:#x}..{hi:#x} are not inside the clean-start ranges")
+
+    if "retrig" in groups:
+        A = s.RETRIG_ACCEPT_SITE
+        acc = [t for _, t in _ins_before(md, base_img, A, 0x30)][-12:] + [t for _, t in _ins(md, base_img, A, 4)]
+        want = ["add r1, sp, #0x20", "mov r0, r6", f"bl #{s.TICK_TO_OFFSET:#x}", "ldr r3, [sp, #0x80]",
+                "bic.w sl, r0, r0, asr #31", "mov r2, fp", "str r3, [sp, #4]", "mov r1, r4", "ldrh.w r3, [sp, #0x2a]",
+                "mov r0, r8", "str r3, [sp]", "mov r3, sl", f"bl #{s.NOTE_ROUTE:#x}"]
+        if acc != want:
+            fail(f"RETRIG_ACCEPT_SITE {A:#x}: stock's call is {acc}, the stub assumes {want}")
+        if thumb_branch_callers(base_img, s.NOTE_ROUTE) != [(A, "bl")]:
+            fail("NOTE_ROUTE has callers other than RETRIG_ACCEPT_SITE")
+        calls = thumb_branch_callers(base_img, P)
+        if len(calls) != 1 or calls[0][1] != "bl":
+            fail(f"the processor {P:#x} has callers {calls}: expected one bl")
+        setup = [t for _, t in _ins_before(md, base_img, calls[0][0])][-6:]
+        if not (re.fullmatch(r"ldr r3, \[sp, #0x14\]", setup[0]) and "str r3, [sp]" in setup and "mov r0, r5" in setup):
+            fail(f"the processor's caller {calls[0][0]:#x} does not pass the router as its 5th argument ([sp]): {setup}")
+        nr = _ins(md, base_img, s.NOTE_ROUTE, 0x60)
+        t8 = next((re.fullmatch(r"add\.w (\w+), r0, #0x8000", t).group(1) for _, t in nr[:3]
+                   if re.fullmatch(r"add\.w (\w+), r0, #0x8000", t)), None)
+        tr = next((re.fullmatch(r"mov (\w+), r0", t).group(1) for _, t in nr[:6] if re.fullmatch(r"mov (\w+), r0", t)), None)
+        i = next((i for i, (_, t) in enumerate(nr) if t == f"ldrb.w r3, [{t8}, #0x6d1]"), None)
+        cbz = next((t for _, t in nr[i:i + 6] if t.startswith("cbz r3")), None) if i is not None else None
+        if not t8 or not tr or not cbz:
+            fail("note_route no longer tests the MIDI-out byte [track + 0x86D1] with a cbz (retrig_emit masks it)")
+        mid = [t for a, t in nr if a < _target(cbz)]
+        if not {f"ldrb.w r3, [{tr}, #0x31]", f"ldrb.w r3, [{tr}, #0x32]", "ldr r3, [sp, #0x5c]", "add.w r0, r3, #0x7c8",
+                f"bl #{s.MSG_SEND:#x}"} <= set(mid):
+            fail("note_route's MIDI branch is not port +0x31 / channel +0x32 / msg_send(router + 0x7C8) (m7_retrig.c midi_note)")
+        if [t for a, t in nr if a == _target(cbz)] != [f"ldrb.w r3, [{t8}, #0x6d2]"]:
+            fail("note_route's MIDI-out test does not skip exactly to the internal-sound test [track + 0x86D2]")
+        if "-DBE_MSENT_DRUM_MAP" in flags:                      # m7_retrig.c MSENT mirrors stock's note-0 drum map
+            k = next((k for k, (_, t) in enumerate(nr) if t == "cmp r1, #0"), None)
+            pad = next((re.fullmatch(r"ldrh\.w (\w+), \[sp, #0x58\]", t).group(1) for _, t in nr[:12]
+                        if re.fullmatch(r"ldrh\.w (\w+), \[sp, #0x58\]", t)), None)
+            if k is None or not nr[k + 1][1].startswith("beq") or not pad:
+                fail("note_route's note-0 test (cmp r1, #0; beq MAP) or its pad load is gone")
+            mp = _ins(md, base_img, _target(nr[k + 1][1]), 0x24)
+            mt = [t for _, t in mp]
+            if mt[0] != f"cmp {pad}, #7" or not mt[1].startswith("bls") or f"cmp {pad}, #0xf" not in mt \
+                    or f"addls.w sl, {pad}, #0x1c" not in mt or "movhi.w sl, #0x34" not in mt \
+                    or [t for _, t in _ins(md, base_img, _target(mt[1]), 4)] != [f"add.w sl, {pad}, #0x2c"] \
+                    or "mov sl, r1" not in [t for _, t in nr[k:k + 4]]:
+                fail("stock's note-0 drum map is not pad <= 7: +0x2C, <= 15: +0x1C, else 0x34 (BE_MSENT_DRUM_MAP mirrors it)")
 
 
 def check_native_note_on(base_img):

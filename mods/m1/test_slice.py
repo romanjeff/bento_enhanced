@@ -256,7 +256,8 @@ class Alignment(unittest.TestCase):
         self.assertEqual(list(build.BASE_SETTINGS[S.module]["m4_flags"]), flags)
         # P1 review: the M7's flags pinned the same way (a build that lost BE_TRACE_STATS_ONLY on the M7 only passed here)
         m7 = {"stock_161": [], "stock_168": ["-DBE_NOTES_ABOVE_127", "-DBE_PLAY_COUNT_WRAP"],
-              "stock_171": ["-DBE_NOTES_ABOVE_127", "-DBE_PLAY_COUNT_WRAP", "-DBE_TRACE_STATS_ONLY"]}[S.module]
+              "stock_171": ["-DBE_NOTES_ABOVE_127", "-DBE_PLAY_COUNT_WRAP", "-DBE_TRACE_STATS_ONLY",
+                            "-DBE_MSENT_DRUM_MAP"]}[S.module]       # P2: retrig MIDI hits of a note-0 step mirror stock's map
         self.assertEqual(list(build.BASE_SETTINGS[S.module]["m7_flags"]), m7)
 
 
@@ -711,7 +712,8 @@ class BuildRefusal(unittest.TestCase):
     # P0 (1.7.1): the ported groups (independent list: a change to BASE_SETTINGS must show here). Decision D4: core + bbox +
     # trace, all built by a plain build (trace's four sites reviewed 2026-12-05), stall and irq30 off as on 1.6.8.
     # P1 (2026-12-06): + poly_cap and poly_at (live External poly AT; their entries reviewed 2026-12-06).
-    P0_GROUPS = {"bbox", "trace", "poly_cap", "poly_at"}
+    # P2 (2026-12-07): + cond_engine, retrig (M7) and cond_ui (the probability-editor clamps); step stays out.
+    P0_GROUPS = {"bbox", "trace", "poly_cap", "poly_at", "cond_engine", "retrig", "cond_ui"}
 
     def black_box_alone_on_171(self):
         groups = {g for g, _ in self.b.PATCH_GROUPS}

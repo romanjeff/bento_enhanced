@@ -549,6 +549,98 @@ REVIEWED = {
     "M4MIDI_FLUSH": dict(value=0x08105CA0,
                          evidence="M: called at 0x081054D4 with the sink; 30 instructions = 1.6.8 0x08105C40 but the bl "
                                   "0x081058F0 (test_polyat stubs it)"),
+    # ======== P2 (2026-12-07): cond_engine + retrig (M7) and cond_ui (M4 probability-editor clamps). Each value measured
+    # on stock 1.7.1 by a first reviewer and re-measured by an independent skeptic (capstone; scratch wf P2 batches A / B);
+    # no value disagreement, the corrections were to note text (1.6.8 / 1.6.1 addresses) and COND_SKIP's missing orig.
+    # The frames, registers and struct offsets the hooks assume are also witnessed from stock's code by every build
+    # (build.py m7_engine_witness, all three bases); the note text below is 1.7.1's.
+    "COND_GATE_SITE": dict(value=0x08062CE4, orig="9df82930",
+                           note="timed-note processor: probability byte load ldrb.w r3,[sp,#0x29] (replayed by the gate)",
+                           evidence="M: processor 0x080629A0..0x08062F22 (= 1.6.8 0x08060C40, 473/473 masked instructions; "
+                                    "the rate-table literal 0x080C6914 holds 1.6.8's 15 floats). 0x08062CE0 ldrh.w fp,[sp,#0x3a]; "
+                                    "site ldrb.w r3,[sp,#0x29]; cmp.w fp,#0; add.w r3,r3,#-1; it eq; moveq.w fp,#0x64; cmp r3,"
+                                    "#0x62; bls.w 0x08062EA0 (roll: bl rand; %100; ldrb.w r3,[sp,#0x29] again; cmp r0,r3; ble.w "
+                                    "0x08062CFC play; b 0x08062B62 = COND_SKIP). The gate's 'play' exit (r3 = 0: 0 - 1 > 0x62) "
+                                    "skips the roll; SITE+4 cmp.w rewrites the flags. No branch targets SITE+2 / +4. Track = r8 "
+                                    "(mov r8,r0 at 0x080629B2, its only write); record at sp+0x28 (bl 0x08099D40 at 0x08062AEC), "
+                                    "word sp+0x3C; trampoline save 64 B: sp+105 / sp+124 (skeptic re-measured)"),
+    "COND_SKIP": dict(value=0x08062B62, orig="d9f8c006",
+                      note="the processor's next-note path: ldr.w r0,[sb,#0x6c0]; b index+1 (the gate's skip exit)",
+                      evidence="M: 0x08062B62 ldr.w r0,[sb,#0x6c0]; b 0x08062AE2: ldr r3,[r0,#0x10]; adds r3,#1; str r3,"
+                               "[r0,#0x10]; add r1,sp,#0x28; adds r0,#8; bl 0x08099D40 (next record). Reached by stock's own "
+                               "0x08062E04 b, 0x08062E22 beq.w, 0x08062E40 b and 0x08062EC0 b (roll fail), all with the "
+                               "processor's sp and sb = track+0x8000 (xref sweep, no pointer). The same-note cut-off "
+                               "(bl 0x08061E80 at 0x08062BCC) precedes the gate as on 1.6.8"),
+    "COND_LOOP_SITE": dict(value=0x080638C0, orig="2de9f043",
+                           note="sequence loop boundary function entry push.w {r4-r9,lr} (replayed); r0 = track",
+                           evidence="M: push.w {r4-r9,lr}; sub sp,#0x24; mov r7,r0; ... add.w r8,r7,#0x8000: 147/147 masked = "
+                                    "1.6.8 0x08061B60. Exactly two bl callers, 0x0806248C (COND_LOOP_CALL_1) and 0x0806269A, each "
+                                    "after mov r0,r5 (SEQ_PLAYER 0x08062260's track); no b.w or pointer. With the +0x30 flag the "
+                                    "256-step wrap (0x08062840 cmp r3,#0xff) calls 0x08063C00 and then CALL_1 (0x08061E80 on "
+                                    "1.7.1 is the sequencer Note Off, not the wrap callee). Trampoline: saved r0 at [sp,#8], "
+                                    "caller lr at [sp,#0x3C]"),
+    "RETRIG_ACCEPT_SITE": dict(value=0x08062D1A, orig="fef701fe",
+                               note="bl note_route (0x08061920) in the timed-note processor: the accepted note",
+                               evidence="M: 0x08062CFC add r1,sp,#0x20; mov r0,r6; bl TICK_TO_OFFSET 0x080A7F60; ldr r3,[sp,"
+                                        "#0x80]; bic.w sl,r0,r0,asr #31; mov r2,fp; str r3,[sp,#4]; mov r1,r4; ldrh.w r3,[sp,"
+                                        "#0x2a]; mov r0,r8; str r3,[sp]; mov r3,sl; site bl 0x08061920 (its only caller). Caller "
+                                        "frame: tick64 sp+0x20/+0x24 (stored 0x08062ABC..CC), record sp+0x28 (length +8 = sp+0x30, "
+                                        "read by stock at 0x08062D22), word sp+0x3C; push 0x24 + sub 0x5C = 0x80 = router. r6 = "
+                                        "clock (mov r6,r1 at entry, never rewritten). After the call stock reads only sb/sp state"),
+    "RETRIG_EMIT_SITE": dict(value=0x080629A0, orig="2de9f04f",
+                             note="timed-note processor entry push.w {r4-r11,lr} (replayed); (track, clock, start, len, [sp] router)",
+                             evidence="M: push.w {r4-r11,lr}; add.w sb,r0,#0x8000; sub sp,#0x5c; mov r7,r3; ... mov r8,r0; mov "
+                                      "r6,r1. Single caller (bl only) 0x080622E8 in SEQ_PLAYER 0x08062260: ldrb.w r3,[r5,#0x20]; "
+                                      "cbz; ldr r3,[sp,#0x14] (router); mov r2,sb; ldr r1,[sp,#0x10] (clock); mov r0,r5; str r3,"
+                                      "[sp]; mov r3,r4. The trampoline's 32 B save puts the router at [sp,#32]"),
+    "PROB_SHOW_PIANO_SITE": dict(value=0x0816282E, orig="013b3360",
+                                 note="piano roll value display: stored probability -> list index (subs r3,#1; str r3,[r6])",
+                                 evidence="M: 0x08162822 ldrb.w r3,[sp,#0x49]; cbnz r3,site; movs r3,#0x63; str r3,[r6]; b; site "
+                                          "subs r3,#1; str r3,[r6]; b 0x081627C6 (adds r7,#2: sets flags). Identical bytes to "
+                                          "1.6.8 0x0815B8E6..F6; the only inbound branch is that cbnz (scan 0x08160000..0x08168000, "
+                                          "tbb table checked). r3 = the stored byte (> 0), r6 the store pointer"),
+    "PROB_SHOW_DRUM_SITE": dict(value=0x0816509E, orig="013b0b60",
+                                note="drum step editor: stored probability -> list index (subs r3,#1; str r3,[r1])",
+                                evidence="M: 0x08165088 ldrb.w r3,[sp,#1]; cbnz r3,site; movs r3,#0x63; str r3,[r1]; b 0x0816501E; "
+                                         "the default path ldrh.w r3,[view+0x11504] (1.6.8 0x114C4: the drum view's +0x40 shift) "
+                                         "branches back to the cbnz; site subs r3,#1; str r3,[r1]; b 0x0816501E (adds r1,#4)"),
+    "PROB_PIANO_REF_SITE": dict(value=0x08161B9C, orig="9df82530",
+                                note="piano roll reference value: ldrb.w r3,[sp,#0x25] (replayed); the helper replaces SITE..BACK",
+                                evidence="M: ref function 0x08161B70 = 1.6.8 0x0815AC34 (50/50 instructions; diffs only the piano "
+                                         "view offsets +0xB0 and bl targets, outside the range); record from bl 0x081614CC at "
+                                         "sp+0x24, so [sp,#0x25] is the probability byte; sha256 SITE..BACK = 1.6.8's"),
+    "PROB_PIANO_REF_BACK": dict(value=0x08161BA6, note="resume after the replaced reference code (movs r2,#0: rewrites flags)",
+                                evidence="M: as PROB_PIANO_REF_SITE (reviewer and skeptic)"),
+    "PROB_PIANO_EDIT_SITE": dict(value=0x081616FC, orig="9df81930",
+                                 note="piano roll value edit: ldrb.w r3,[sp,#0x19] (replayed); the helper replaces SITE..BACK",
+                                 evidence="M: edit function 0x08161578 = 1.6.8 0x0815A63C (550/550; diffs only piano view offsets "
+                                          "+0xB0 and bl targets); site +0x184 in both; inbound branches only to SITE (cbz r3 at "
+                                          "0x081616FA) and BACK (0x081618A4, 0x081618C2); [sp,#0x84] delta and strb [sp,#0x31] "
+                                          "inside the sha-checked bytes. The stock list is 100 entries ('1%'..'99%', 'Always'; key "
+                                          "0x182 count 100 at 0x0816EE2A, emulated registry): the helpers' cmp #100 / movs #99 hold"),
+    "PROB_PIANO_EDIT_BACK": dict(value=0x0816172C, note="resume after the replaced edit code (cmp.w sl,#0)",
+                                 evidence="M: as PROB_PIANO_EDIT_SITE; after BACK r1/r2 are rewritten before use"),
+    # Table corrections measured by the P2 reviews (not read by a P2 group; kept from being used with a wrong value):
+    "XML_GET_U32": dict(value=0x0810B416, note="(attr, &v) -> 0 ok: parses '%d' (1.6.8 0x08109836)",
+                        evidence="M: push{r4,lr}; mov r4,r1; adds r0,#0x10; bl 0x0810ADD0; bl 0x0810AF34 (sscanf, format literal "
+                                 "0x0819C2CC '%d'); the note reader's bl at STEP_LOAD_SITE-0x0A (0x08132CEE) targets it (1.6.8 "
+                                 "0x08130A9E -> 0x08109836). The draft's 0x0810B432 is a sibling parsing '%u' (format 0x0819B7C0); "
+                                 "30 / 6 bl callers (reviewer and skeptic)"),
+    "M4_DATA_INIT": dict(value=0x081C5868, note="flash source of the M4's first .data block (0x30000000.., M4_DATA_INIT_LEN B)",
+                         evidence="M: M4 reset handler 0x0810044C: pool 0x08100520 = (0x081C5868, 0x30000000, 0x3000014C), copy "
+                                  "0x081004D4. 1.7.1's block starts with an extra 0xFFFFFFFF word (the draft 0x081C586C matched "
+                                  "1.6.x's first words 4 B late); 0x3000004C / 0x30000050 = 0xC8000000 / 0xC6000000"),
+    "T2_LIST_SITE_1": dict(value=0x0816F018, note="literal: the probability label list (test_conditions checks our image leaves it stock)",
+                           evidence="M: = 0x081B0B74 ('1%'..'99%', 'Always', then 'Default'), loaded by ldr r3,[pc,#0x1e8] at "
+                                    "0x0816EE2E for the registration of key 0x182 (mov.w r1,#0x182; bl 0x0816C948); 1.6.8 0x08167E08 "
+                                    "= 0x081A21D4 (P2 reviewer and skeptic; implementer re-read the word)"),
+    "T2_LIST_SITE_2": dict(value=0x0816EE2C, note="str r0,[sp]: the list count (100) for that registration (test only)",
+                           evidence="M: 0x0816EE2A movs r0,#0x64; str r0,[sp] (1.6.8 0x08167B94 str.w r8,[sp], r8 = #0x64)"),
+    "T2_SET_DRUM_SITE": dict(value=0x08165580, note="the drum probability setter's cmp r1,#0x63 (test only: left stock)",
+                             evidence="M (implementer): STEP_EDIT_PROB 0x08165578 + 8: push.w {r4-r11,lr}; sub sp,#0x1c; mov r5,r0; "
+                                      "cmp r1,#0x63; itte ne; addne r1,#1 = 1.6.8 0x0815E62C + 8 (batch D: the entries are "
+                                      "instruction-identical apart from view offsets)"),
+    "M4_DATA_INIT_LEN": dict(value=0x14C, evidence="M: end 0x3000014C - 0x30000000 (the reset handler's pool, as M4_DATA_INIT)"),
 }
 
 # ======== P0 new names (D6): not in stock_168 (1.6.x never builds the stack move); gen_table.py adds them as status "new".

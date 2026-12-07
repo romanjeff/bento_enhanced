@@ -65,6 +65,7 @@ overlap (30/30); their build cuts the M7 heap by 36 KB and runs (evidence for ou
   re-measured registers, live External poly AT, AT handlers. Black box left out. Device: boots, AT out on SPACED_171T.
   (As built: the black box stays in, its trace stats-only on 1.7.1; no DSP placed yet. See "P1 as built".)
 - **P2 conditions + retrigs** (+ step defaults/inspect M7 side). Device: conditions/retrigs, plugins see the hits.
+  (As built: the engines and the clamps, entry (step) left out pending Jeff's decision. See "P2 as built".)
 - **P3 strike velocity + M4 UI** (per-field view offsets, key cap, hold shortcuts, step UI, AT Rec/Out UI, synth pages).
   Device: full regression on SPACED.
 - **P4 synth engine + drums on 1.7.1**, then the black box (lean, last; stock now has ECC counters and plugin crash
@@ -249,6 +250,94 @@ same 729c781a..., the five 1.6.x identity images unchanged).
 - Pre-existing, not P1's: on the 1.6.1 default identity build, test_diag (7: M4EndToEnd crash history / progress /
   stall / overflow / RTC header, ReadinessDiagnostics x2) and test_slice StackHeapShift fail identically with HEAD
   5dfa8ff's tests (1.6.1 is not a release base; 1.6.8 and 1.7.1 pass).
+
+## P2 as built (2026-12-07: cond_engine + retrig + cond_ui; version 5.02; step left out; 1.6.x byte-identical)
+Scope (Jeff: "focus on getting the sequencer conditions in place"): the M7 condition engine (`cond_engine`: probability
+gate + loop counter), the retrigger engine (`retrig`: accept stub + emit trampoline) and the M4 probability-editor clamps
+(`cond_ui`) are built on stock_171. **`step` is not**, and step is the only way users enter conditions and retrigs (drum
+encoders 5-8, piano-roll encoder 7, the +0x14 note word, be_step_v1 save / load; S: README v3.3, build.py). It stays out
+because three of its items are unresolved: (1) Jeff's choice between porting the whole group (a), a 1.7.1-only split of
+m4_step.c (b) or entry in P3 (c); (2) the convention for ~45 view-offset literals in m4_step.c / m4_holdstep.c (named
+per-field S_ entries vs one delta; the README says "view offsets stay literal", which 1.7.1 breaks: drum view +0x40,
+piano +0xB0, slot stride 0x468 -> 0x470, UI event ids +2, M); (3) be_step_v1 surviving a 1.7.1 (XML v3) save is
+device-only. The review measured all of step's sites (batches B-D, both reviewers); the work left is listed under "Open".
+
+What users can do on 5.02 (M from stock's reader 0x08132C60, I for the device): a condition stored in the note's
+probability byte (`cond` attribute of `<seqevent>` in project.xml, 100..173; stock's editor never writes 100..173, its
+"Always" is 0) plays through the gate's legacy path. Stock 1.7.1's reader stores the attribute with strb and no clamp
+(0x08132CEE..F4). The probability editor shows such a byte as "Always" (cond_ui); editing it there replaces the
+condition. Retrigs have no route at all on 5.02 (their settings live only in the step word, which only step loads).
+Projects made on BE4.x keep their conditions / retrigs in be_step_v1, which 5.02 does not read, and a save on 5.02
+drops that attribute (stock's writer only; S).
+
+Table (facts_168_171 REVIEWED, P2 block; stock_171.py regenerated): COND_GATE_SITE, COND_SKIP (now with orig
+`d9f8c006`), COND_LOOP_SITE, RETRIG_ACCEPT_SITE, RETRIG_EMIT_SITE, PROB_SHOW_PIANO_SITE / _DRUM_SITE, PROB_PIANO_REF_*,
+PROB_PIANO_EDIT_* with 1.7.1 note text (the old notes cited 1.6.8 / 1.6.1 addresses; COND_LOOP_SITE's named 0x08061E80 as
+the wrap callee, which on 1.7.1 is the sequencer Note Off: the wrap calls 0x08063C00). Each value measured by a reviewer
+and re-measured by a skeptic (no value disagreement). Corrections the reviews found, recorded although no P2 group reads
+them: XML_GET_U32 `0x0810B416` (the draft's 0x0810B432 parses '%u'; be_step_v1 words are written '%d', negative),
+M4_DATA_INIT `0x081C5868` (4 B low in the draft; 1.7.1's block starts with 0xFFFFFFFF) and M4_DATA_INIT_LEN `0x14C`, and
+the test-only T2_LIST_SITE_1 / _2 / T2_SET_DRUM_SITE. expected_values BEHAVIOUR stock_171: NOTE_OFF_TIMING "offset"
+(0x080626C0 / 0x080626CA), LOOP_CALLS_COUNT_MODE_320 2 (wrap 0x08062840 -> CALL_1).
+
+Decisions and findings:
+- **Stock-derived witnesses (build.py `m7_engine_witness`, the P1 lesson).** All of P2's M7 assumptions turned out
+  unchanged on 1.7.1 (the processor, player and loop function are masked-identical to 1.6.8, immediates included), so the
+  risk was procedural: the sites built on 1.6.8 note text. Every build with cond_engine / retrig now reads them from the
+  base image (all three bases pass; they share the shapes): the processor's entry (push {r4-r11,lr}; add.w sb, r0,
+  #0x8000; sub sp, #0x5c; mov r8, r0; mov r6, r1: frame 0x80, router [sp, #0x80]); no other write to r6 / r8 before the
+  accept call; sb only clobbered by the record compaction and restored (mov sb, r2) on every way into the gate block; the
+  tick64 stores; COND_SKIP's next-record block (the record at sp+0x28); the gate sequence (ldrh fp; ldrb r3, [sp,
+  #0x29]; cmp.w fp; add.w r3, #-1; it eq; moveq fp, #0x64; cmp r3, #0x62; bls.w ROLL) and the roll's fail branch ==
+  COND_SKIP; exactly two loop-boundary bl, each with mov r0, r5; the player's mov r5, r0 / +0x0C / clip swap then count
+  -1 into +0x14; with BE_PLAY_COUNT_WRAP, CALL_1's count (+0x14) / flag (+0x30) test and the 0xFF wrap back into CALL_1,
+  and the wrap callee never storing to +0x14 (scanned to its next push or 0x300 B); the counters inside the clean-start
+  ranges where BOOT_GEN() is 1 (1.7.1, 1.6.8: no RAMCHK_D2A); the 13-instruction argument setup before RETRIG_ACCEPT_SITE
+  (TICK_TO_OFFSET, NOTE_ROUTE as targets), NOTE_ROUTE's only caller, the processor's single caller passing the router at
+  [sp]; note_route's MIDI-out byte +0x86D1 (cbz skipping exactly to the +0x86D2 test), port +0x31 / channel +0x32,
+  msg_send(router + 0x7C8).
+- **BE_MSENT_DRUM_MAP (stock_171 m7_flags; m7_retrig.c).** With note0 left out, MSENT was the stored note: stock 1.7.1's
+  note_route maps a stored note 0 to the pad's drum note on MIDI (pad <= 7 +0x2C, <= 15 +0x1C, else 0x34; M, also 1.6.1 /
+  1.6.8), so a retrigged note-0 drum step went out as e.g. 47 and its hits as note 0 (own On / Off pairs). MSENT now mirrors
+  the map on 1.7.1; the witness reads the map from note_route. 1.6.x: no flag, same bytes (1.6.1 keeps the old behaviour).
+- **nmod / inta_curve / mx / note0 stay out**: nm_on is a pass-through (the accept test below runs through it with the
+  note and pad unchanged), curve_start plays no internal curve, mod_block returns at once. curve_start's External player
+  stays live but needs a 0xB7 word with curve data, which only step's sidecar loader provides (inert while step is out, I).
+
+Build `~/bento/out/m1-p2-20261207-001701`: BE5.02, sha256 `ce35b0d70ecf4e334453d208ff168e24a4986b7802a7f91e3e9d1ff391e615c5`,
+image 0x195800 B (42,648 B under the ceiling 0x19FE98, unchanged: COND_UI and the M7 code were already placed), M7 code
+10,992 B, trampolines 472 B (of 0x400), M4 code 19,108 B, 48 writes (P1 39 + gate, loop, accept, emit, 5 cond_ui),
+reversal to stock verified. Suites (one full run, run_suites results.json): 8 suites, 310 tests, 0 failures (test_diag,
+test_polyat, test_conditions, test_retrig, test_mod, test_slice, test_layout, test_clean_start). `tools/test_build_identity.py`:
+all five 1.6.x images identical. test_retrig StockFrame / RetrigMidi and test_conditions also pass on 1.6.8 and 1.6.1 builds.
+
+Tests added: test_retrig StockFrame (the witness passes on the build's base and refuses 12 mutants of the stock image:
+track r5 instead of r8, pad [sp, #0x2c], router [sp, #0x84], gate cmp #0x63 / another byte, a write to r8 in the
+processor, MIDI-out byte 0x6d3, internal byte 0x6d4, queue +0x7CC, a loop call passing r4, flag +0x31, count +0x18; stock's
+own argument setup before RETRIG_ACCEPT_SITE, from a processor-shaped frame, reaches note_route with (track, note, vel,
+timing, pad, router) and queues the burst: 3 hits at 160 / 320 / 480 with the ramp); test_retrig RetrigMidi
+note0 hits (pads 3 / 12 / 20 -> 47 / 40 / 52 on 1.7.1, 0 on 1.6.1); test_conditions Hooks count-on wrap (CALL_1 + flag
++ count >= 0 is not a pass; restart, flag off or another caller is). test_retrig CurveInternal skips when inta_curve is
+left out; test_slice's typed group / flag lists follow.
+
+Open after P2:
+- **step (Jeff decides: a / b / c and the offset convention).** Measured and ready (P2 review batches B-D, M): drum view
+  container 0x1141C / flag 0x11420 / sequence 0x11424 / first 0x11434 / count 0x11438 / pad 0x11440 / offset 0x11444 /
+  held list 0x11460 / defaults 0x11500..08; piano +0xB0 (0x11CDB0, PIANO_SEL 0x122DD8, mode 0x125E5C, slot ctx / keys /
+  values 0x11BD50 / 0x11BD70 / 0x11BD80); slot stride 0x470 (text +0x2C8, title +0x3C8 unchanged); EV_ENCODER 0xD1, tabs
+  0x4B..0x4D; MODEL_WORK 0x45EC, MODEL_DIRTY 0x4010; claim ceiling 0x1F2 (S_CLAIM_TOP, folding to REG_KEYS on 1.6.x);
+  header structs as 1.6.8. With today's literals a step build passes every site check and corrupts the drum view on the
+  first encoder edit (holdstep's tick stamps over 0x11420..0x1149C), so it must not be enabled before that refactor.
+  DOC_READ gained two /Plugins/*.xml callers (doc_begin's "last document" assumption; decision), and STEP_DEFAULTS_READ's
+  only check passes although its fields moved (needs the field witnesses).
+- test_s3_m7 (stock's whole player with our hooks) does not run on 1.7.1: it needs nmod (omitted), the plugin note feed
+  0x080A4220 executed or stubbed (router + 0x1AC4 / + 0x22CC), and its test-only names (TRACK_CTOR, SAMPLE_TO_TICK, ...)
+  reviewed. Until then the build-time witnesses and StockFrame are the stock-derived checks.
+- Retrig hits have no plugin / instrument note-off (S wf2): gate-type inserts on drum tracks can hang (rplug, ~30 lines,
+  not in scope; record whether Jeff's "it's OK for now" covers it). Moot while retrigs cannot be entered.
+- Region (P1 open): no Region that boot = no bursts, silently. LATE_SAMPLES 2400 assumes 48 kHz (I, drop tolerance only).
+- Device: hand-edit a copy of a project (`cond="100"` = 1:2 on a step, `"170"` = 1ST, ...), check the steps gate per
+  pass, survive a 1.7.1 save, and show "Always" in the probability editor; plugins on the track see only the played steps.
 
 ## Plugins
 Prototypes (SDK work copy `bento_mods\plugin SDK\work\`, all pass `mpsdk test`/`build`, each independently reviewed;
