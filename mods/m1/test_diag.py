@@ -61,6 +61,11 @@ MOVED = bool(SETTINGS.get("m7_stack_move"))
 # P0 review: the M4 skips the Region by a per-base switch (m4_diag.c counters), not by poly_cap being left out: a 1.6.1
 # BE_DISABLE=poly_cap bisect keeps v3.70's read (taken = 1)
 REGION_UNTAKEN = "-DBE_REGION_UNTAKEN" in SETTINGS["m4_flags"]
+# P1 (1.7.1): the M7 keeps no per-event trace records on this base (m7_diag.c put(), BE_TRACE_STATS_ONLY), only its
+# statistics; the M4 says so where it would print the records (m4_diag.c ring_tail). Both flags or neither.
+STATS_ONLY = "-DBE_TRACE_STATS_ONLY" in SETTINGS["m7_flags"]
+assert STATS_ONLY == ("-DBE_TRACE_STATS_ONLY" in SETTINGS["m4_flags"]), "BE_TRACE_STATS_ONLY on one core only"
+NO_RECORDS = "per-event trace records are off on this base (BE_TRACE_STATS_ONLY; TraceStatsOnly covers it)"
 M7_SP = S.OUR_M7_STACK_TOP if MOVED else S.M7_STACK_TOP          # the M7's initial MSP in this image
 M7_HEAP_TOP = S.OUR_M7_HEAP_END if MOVED else S.M7_HEAP_END      # its heap end = stack bottom in this image
 HEAP_LITS = tuple(S.M7_HEAP_END_LITS) + tuple(S.M7_STACK_BOTTOM_LITS)   # every literal of the heap end (6 on every base)
@@ -223,7 +228,7 @@ class Trampolines(unittest.TestCase):
                     self.assertEqual(ours_masked(a[2])[:dead], ours_masked(b[2])[:dead], "M7 AXI RAM differs from stock")
                     self.assertEqual(a[2][sp:], b[2][sp:], "live stack differs")
                     n = len(records(b[3])) if ready else 0
-                    self.assertEqual(n, 1 if ready and t is not None else 0)  # queue reads: heartbeat only
+                    self.assertEqual(n, 1 if ready and t is not None and not STATS_ONLY else 0)  # queue reads: heartbeat only
 
 class StrikePeak(unittest.TestCase):
     """h_input keeps a per-pad strike: press counter + peak of the first pressure samples."""
@@ -412,6 +417,7 @@ class NativeFunctions(unittest.TestCase):
         m4_ready(b)
         return a, b
 
+    @unittest.skipIf(STATS_ONLY, NO_RECORDS)
     def test_msg_send_with_lab_hook(self):
         a, b = self.pair()
         q, ev = 0x24060000, 0x24070000  # addr-ok: harness
@@ -434,6 +440,7 @@ class NativeFunctions(unittest.TestCase):
         call(b, S.MSG_SEND, q, ev)
         self.assertEqual(len(records(b)), 0)
 
+    @unittest.skipIf(STATS_ONLY, NO_RECORDS)
     def test_ring_post(self):
         a, b = self.pair()
         obj, ev = 0x24050000, 0x24070000  # addr-ok: harness
@@ -448,6 +455,7 @@ class NativeFunctions(unittest.TestCase):
         call(b, S.H_RING_SITE, obj, ev)
         self.assertEqual(len(records(b)), 1)
 
+    @unittest.skipIf(STATS_ONLY, NO_RECORDS)
     def test_modulation_streams_are_not_traced(self):
         """v3.44: bend 0x5D, CC 0x5E and channel pressure 0x60 arrive as streams
         (External modulation, up to 400/s per port). Tracing them filled the
@@ -463,6 +471,7 @@ class NativeFunctions(unittest.TestCase):
         call(b, S.H_RING_SITE, obj, ev)
         self.assertEqual(len(records(b)), 1, "notes are still traced")
 
+    @unittest.skipIf(STATS_ONLY, NO_RECORDS)
     def test_ring_fill_and_overflow(self):
         a, b = self.pair()
         obj, ev = 0x24050000, 0x24070000  # addr-ok: harness
@@ -482,18 +491,20 @@ class NativeFunctions(unittest.TestCase):
         a, b = self.pair()
         q, out, ev = 0x24060000, 0x24070100, 0x24070000  # addr-ok: harness
         b.mem_write(ev, bytes([0x5B]) + bytes(23))
-        call(b, S.MSG_SEND, q, ev)        # any logged event initialises the M7 side
+        call(b, S.MSG_SEND, q, ev)        # any logged event initialises the M7 side (P1 1.7.1: no record, the next read does)
         w32(b, q + 0x600, 0)
-        for _ in range(3):
+        for _ in range(3):                # (P1 1.7.1: the first read brings the M7 side up and counts)
             call(b, S.H_CONSUME_SITE, q, 0, out)
         call(b, S.H_CONSUME_SITE, q, 1, out)    # idx != 0: not a new pass
         self.assertEqual(r32(b, RINGSTAT + 20), 3)
-        self.assertEqual(len(records(b)), 1, "queue reads are not logged")
+        self.assertEqual(len(records(b)), 0 if STATS_ONLY else 1, "queue reads are not logged")
 
     def test_stack_minimums(self):
         a, b = self.pair()
         ev = 0x24070000  # addr-ok: harness
         b.mem_write(ev, bytes([0x5B]) + bytes(23))
+        if STATS_ONLY:                                      # P1 (1.7.1): no record brings the M7 side up, the queue read does
+            call(b, S.H_CONSUME_SITE, 0x24060000, 0, 0x24070100)  # addr-ok: harness
         call(b, S.MSG_SEND, 0x24060000, ev)                 # first call initialises the counters... (addr-ok: harness)
         call(b, S.MSG_SEND, 0x24060000, ev)                 # ...later calls sample SP (outside the MSP range) (addr-ok: harness)
         self.assertEqual(r32(b, RINGSTAT + 12), 0xFFFFFFFF)  # min_msp untouched
@@ -505,6 +516,74 @@ class NativeFunctions(unittest.TestCase):
         b.emu_start(S.MSG_SEND | 1, SENT, count=200000)
         msp = r32(b, RINGSTAT + 12)
         self.assertTrue(M7_HEAP_TOP <= msp < M7_HEAP_TOP + 0x1260, hex(msp))
+
+
+@unittest.skipUnless(TRACE and STATS_ONLY, "per-event trace records are on in this image (1.6.x: NativeFunctions)")
+class TraceStatsOnly(unittest.TestCase):
+    """P1 (1.7.1): the trace hooks and diag_put produce no per-event record (the P0 device run glitched the screen while
+    the M4 formatted them), while h_consume's heartbeat, the ring statistics, the stack minimums and the poly counters still
+    count, and the M7 side comes up without any record or MIDI traffic. The 1.6.x images keep their records
+    (NativeFunctions, M4EndToEnd: the negative control on those bases)."""
+    Q, OBJ, EV, OUT = 0x24060000, 0x24050000, 0x24070000, 0x24070100  # addr-ok: harness
+
+    def setUp(self):
+        self.u = emu(DIAG)
+        m4_ready(self.u)
+
+    def heartbeat(self, n=1, idx=0):
+        for _ in range(n):
+            call(self.u, S.H_CONSUME_SITE, self.Q, idx, self.OUT)
+
+    def everything_1_6_x_records(self):
+        u = self.u
+        for t in (S.EV_PAD_PRESS, S.EV_PAD_PRESSURE, S.EV_PAD_RELEASE):      # h_input: press, first pressure, release
+            u.mem_write(self.EV, struct.pack("<6I", t, 0, 0, 3, 0x6800, 0))
+            call(u, SYM7["h_input"], 0x24071000, self.EV)  # addr-ok: harness
+        for t in (0x5B, 0x5C, S.EV_TRACK_NOTE_ON, S.EV_OBJ_NOTE_ON):           # h_send: interesting types
+            u.mem_write(self.EV, bytes([t, 0, 0, 0]) + struct.pack("<5I", 0, 1, 2, 60, 100))
+            call(u, S.MSG_SEND, self.Q, self.EV)
+        u.mem_write(self.EV, bytes([0x5B]) + bytes(23))                        # h_ring: a note
+        call(u, S.H_RING_SITE, self.OBJ, self.EV)
+        w32(u, self.OBJ + 0x2360, 30); w32(u, self.OBJ + 0x2340, 14)          # 16 unread: an overwrite (always recorded on 1.6.x)
+        call(u, S.H_RING_SITE, self.OBJ, self.EV)
+        call(u, SYM7["diag_put"], 9, 1, 0x24064000, self.EV, 60)               # a poly cap voice record (K_VOICE)  # addr-ok: harness
+
+    def test_the_first_queue_read_brings_the_m7_side_up(self):
+        self.assertNotEqual(r32(self.u, M7H), MAGIC)
+        self.heartbeat(3)
+        self.assertEqual(r32(self.u, M7H), MAGIC, "up without any record or MIDI post")
+        self.assertEqual(r32(self.u, RINGSTAT + 20), 3, "the first read brings it up and counts, as the next two")
+        self.heartbeat(1, idx=1)
+        self.assertEqual(r32(self.u, RINGSTAT + 20), 3, "idx != 0 is not a new pass")
+
+    def test_no_queue_read_counts_before_the_m4_is_up(self):
+        w32(self.u, M4H, 0)
+        self.heartbeat(3)
+        self.assertNotEqual(r32(self.u, M7H), MAGIC)
+        self.assertEqual(r32(self.u, RINGSTAT + 20), 0)
+
+    def test_no_per_event_records_but_the_statistics(self):
+        self.heartbeat(1)
+        self.everything_1_6_x_records()
+        self.assertEqual(r32(self.u, M7H + 4), 0, "M7 write index: no record")
+        self.assertEqual(records(self.u), [])
+        self.assertEqual(r32(self.u, M7H + 8), 0, "nothing dropped either")
+        self.assertEqual(bytes(self.u.mem_read(RECS, 17 * 48)), bytes(17 * 48), "the record slots are untouched")
+        self.assertEqual((r32(self.u, RINGSTAT), r32(self.u, RINGSTAT + 4), r32(self.u, RINGSTAT + 8)), (16, 1, 2),
+                         "ring stats: max_fill, overflows, posts")
+        self.assertLess(r32(self.u, RINGSTAT + 16), STACK, "min_sp sampled by the hooks")
+        self.heartbeat(5)
+        self.assertEqual(r32(self.u, RINGSTAT + 20), 6, "heartbeat (the first read and five more)")
+        self.assertEqual(r32(self.u, M7H + 4), 0)
+
+    def test_queue_and_ring_are_stock(self):
+        a = emu(CH10)
+        for u in (a, self.u):
+            u.mem_write(self.EV, bytes([0x5B, 0, 0, 0]) + struct.pack("<5I", 0, 1, 2, 60, 100))
+            call(u, S.MSG_SEND, self.Q, self.EV)
+            call(u, S.H_RING_SITE, self.OBJ, self.EV)
+        self.assertEqual(bytes(a.mem_read(self.Q, 0x610)), bytes(self.u.mem_read(self.Q, 0x610)))
+        self.assertEqual(bytes(a.mem_read(self.OBJ + 0x21C0, 0x1C0)), bytes(self.u.mem_read(self.OBJ + 0x21C0, 0x1C0)))
 
 
 class StackBounds(unittest.TestCase):
@@ -637,12 +716,16 @@ class M4EndToEnd(FatFsRig):
         self.assertEqual(r32(self.u, D2 + 0xA00), 0x59524E43, "canary magic")
         self.assertIn("# m7 dropped=0 | poly sent=0 budget_drops=0 stolen=0 retrig=0 swallowed=0"
                       " | midi ring max_fill=0 overflows=0 | m7 stack min_msp=", text)
-        self.assertEqual(text.count(" SEND "), 2)
-        self.assertIn("lr=0805d5a1", text)
+        if STATS_ONLY:                                   # P1 (1.7.1): no per-event records
+            self.assertNotIn(" SEND ", text)
+        else:
+            self.assertEqual(text.count(" SEND "), 2)
+            self.assertIn("lr=0805d5a1", text)
         self.assertNotIn("!!!", text, "no alarms in a normal session")
         self.tick(5000)                                  # nothing new -> no write at all
         self.assertEqual(len(self.files), 1)
 
+    @unittest.skipIf(STATS_ONLY, NO_RECORDS)
     def test_trace_leaves_room_for_summaries(self):
         """BE3.57: the trace filled the 256 KB log by ~10 min, so an 18.6-min save's
         summaries were lost. The trace stops 32 KB early; other lines still fit."""
@@ -662,6 +745,7 @@ class M4EndToEnd(FatFsRig):
         more = bytes(self.u.mem_read(buf + n, r32(self.u, M4H + 16) - n)).decode()
         self.assertNotIn(" SEND ", more, "later records are not traced either")
 
+    @unittest.skipIf(STATS_ONLY, NO_RECORDS)
     def test_later_flushes_append_only_new_text(self):
         self.tick(1000); self.send(0x5B); self.tick(1100); self.tick(2700)
         first = self.files[0]
@@ -841,9 +925,16 @@ class M4EndToEnd(FatFsRig):
         self.assertFalse(any(b"HEARTBEAT" in f for f in self.files))
         self.tick(4200)                                  # 3.1 s quiet: audio core presumed stopped
         self.assertTrue(any(b"!!! M7 HEARTBEAT STOPPED" in f for f in self.files))
+        alarm = b"".join(self.files).split(b"!!! M7 HEARTBEAT STOPPED")[1]
+        if STATS_ONLY:                                   # P1: the M4 says why no records follow (m4_diag.c ring_tail)
+            self.assertIn(b"last trace records:\r\n(no per-event trace on this firmware: M7 statistics only, above)", alarm)
+            self.assertNotIn(b" SEND ", alarm)
+        else:
+            self.assertNotIn(b"(no per-event trace", alarm)
         n = len(self.files); self.tick(9000)
         self.assertFalse(any(b"HEARTBEAT" in f for f in self.files[n:]), "reported once")
 
+    @unittest.skipIf(STATS_ONLY, NO_RECORDS)
     def test_no_post_mortem_of_the_last_run_in_the_next_boot_header(self):
         """BE4.47 R1: v4.46 printed the last run's final trace records (and counters) from RAM in the next boot's header."""
         self.tick(1000)
@@ -855,6 +946,7 @@ class M4EndToEnd(FatFsRig):
         self.assertNotIn("previous boot", text)
         self.assertEqual([l.split("ev=")[1][6:8] for l in text.splitlines() if " SEND " in l], ["5c"], "this boot's record only")
 
+    @unittest.skipIf(STATS_ONLY, NO_RECORDS)
     def test_overflow_and_reboot(self):
         self.tick(1000)
         for _ in range(25):
@@ -1086,7 +1178,7 @@ class ReadinessDiagnostics(FatFsRig):
         self.m7_ready(); self.hb(); self.save_text()            # and after
         self.u.hook_del(h)
         self.assertEqual(writes, [])
-        if "poly_cap" in OMITTED:     # P0 (1.7.1): no take, so no read either (stock's SDRAM, the last run's or garbage)
+        if "poly_cap" in OMITTED or REGION_UNTAKEN:   # 1.7.1: the M4 never reads it (P0: no take; P1: BE_REGION_UNTAKEN)
             self.assertEqual(reads, [])
             return
         self.assertTrue(reads, "the save line reads them")

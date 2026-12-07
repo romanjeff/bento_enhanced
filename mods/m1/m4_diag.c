@@ -547,6 +547,13 @@ static void counters(Out *o) {
 /* The last DIAG_RECORDS trace records, oldest first, regardless of whether they
  * were already logged (after a crash these are the final moments). */
 static void ring_tail(Out *o, u32 ms) {
+#ifdef BE_TRACE_STATS_ONLY
+    /* P1 (1.7.1, BASE_SETTINGS m4_flags): the M7 keeps no per-event records on this base (m7_diag.c put()); an empty tail
+     * here would read as "nothing happened before the alarm" */
+    (void)ms;
+    puts_(o, "(no per-event trace on this firmware: M7 statistics only, above)\r\n");
+    return;
+#endif
     if (M7H->magic != DIAG_MAGIC) { puts_(o, "(no M7 trace in RAM)\r\n"); return; }
     u32 wr = M7H->wr;
     for (u32 i = DIAG_RECORDS; i > 0; i--) {

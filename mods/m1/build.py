@@ -92,16 +92,29 @@ BASE_SETTINGS = {
     # layout: the packed append run in flash bank 2 from APPEND_FROM (layout_packed); bank1: the trampolines and the
     # clean-start stub stay in stock's M7 zero gap (the stub runs before stock's MPU setup; poly_at's bcond_w reaches 1 MB).
     # m4_flags: -mstrict-align (the M4 MPU maps our AXI slice Device); BE_REC_WORD_LOG is 1.6.8's (its producer is in m4_step).
-    # BE_REGION_UNTAKEN (m4_diag.c counters): no poly cap on this base, nothing takes or zeroes the Region, so the M4 never
-    # reads it (a per-base switch: keyed on BE_NO_POLY_CAP it changed 1.6.1's BE_DISABLE=poly_cap bisect images).
+    # BE_REGION_UNTAKEN (m4_diag.c counters): the M4 never reads the Region's curve / internal / note-0 stats on this base
+    # (a per-base switch: keyed on BE_NO_POLY_CAP it changed 1.6.1's BE_DISABLE=poly_cap bisect images). P0: no poly cap, so
+    # nothing took or zeroed the Region. P1: the poly cap reserves it, but with neither synth built (BE_OMIT_SYNTH) there is
+    # no take word telling the M4 the M7 has zeroed it this boot, and none of those stats is produced (no curves, no
+    # inta_live, no note0): reading it would print the last run's SDRAM (the BE4.47 concern). Keep it until a group that
+    # writes those stats is ported, and then gate the read on a take word instead.
+    # P1 (docs/plan-171-port.md, P1 section): poly_cap + poly_at (live External poly AT). note_regs: the poly cap's track
+    # register per site where the base differs from NOTE_SITES (1.7.1's compiler swapped them; note_site_witness checks each
+    # against stock's own port / channel loads before the site). m4_note_on: the Note On case's registers are 1.6.8's.
+    # BE_TRACE_STATS_ONLY (m7_diag.c put(), m4_diag.c ring_tail): no per-event trace records on this base (P0 device run: the
+    # M4 UI task formatting them glitched the screen during live pad play); h_consume / h_ring / diag_sp keep the heartbeat,
+    # stack minimums, D0 and ring stats, and the poly counters (diag_stat) stay.
     # BE_ALLOC_ATOMIC (m4_diag.c init): the black box's two bump allocations run with interrupts masked (1.7.1's plugin
     # manager also allocates from that unlocked allocator around boot; test_layout AllocAtomic).
-    "stock_171": dict(version="5.00", proven_max=0x19FE98, m4_flags=("-mstrict-align", "-DBE_REGION_UNTAKEN", "-DBE_ALLOC_ATOMIC"),
-                      m7_flags=("-DBE_NOTES_ABOVE_127", "-DBE_PLAY_COUNT_WRAP"),
-                      groups=("trace", "bbox"),
-                      default_off=("stall", "irq30", "poly_cap", "retrig", "cond_engine", "nmod", "inta_curve",
-                                   "poly_at", "inta_live", "cond_ui", "step", "hold", "mx", "analog", "drums", "note0"),
-                      omit_off=("drums",), m4_note_on=None,
+    "stock_171": dict(version="5.01", proven_max=0x19FE98,
+                      m4_flags=("-mstrict-align", "-DBE_REGION_UNTAKEN", "-DBE_ALLOC_ATOMIC", "-DBE_TRACE_STATS_ONLY"),
+                      m7_flags=("-DBE_NOTES_ABOVE_127", "-DBE_PLAY_COUNT_WRAP", "-DBE_TRACE_STATS_ONLY"),
+                      groups=("trace", "bbox", "poly_cap", "poly_at"),
+                      default_off=("stall", "irq30", "retrig", "cond_engine", "nmod", "inta_curve",
+                                   "inta_live", "cond_ui", "step", "hold", "mx", "analog", "drums", "note0"),
+                      omit_off=("drums",),
+                      m4_note_on=dict(msg="add r5, sp, #4; ", ch="r9", note="r6", val="r4", port="r7", sink="r4", sink_lit=True),
+                      note_regs=dict(POLYCAP_SEQ_ON_SITE="r5", POLYCAP_PAD_OFF_SITE="r5", POLYCAP_ALL_OFF_SITE="r9"),
                       slice_align=0x80, clean_strd=True, m7_stack_move=True,
                       core_names=("M7_SP_LITS", "M7_STACK_BOTTOM_LITS", "M7_HEAP_START", "OUR_M7_STACK_TOP", "OUR_M7_HEAP_END",
                                   "APPEND_WINDOW_WORDS", "APPEND_WINDOW_DECODES",
@@ -254,7 +267,10 @@ M7_HOOKS = [
 # case (S.M4_NOTE_ON_CASE..S.M4_LOOP) with status 0x90 -> 0xA0.
 
 # Poly cap: the five `bl msg_send` sites that post External MIDI notes, and the
-# register holding the track object at each (verified unmodified on every path).
+# register holding the track object at each (verified unmodified on every path). The registers are 1.6.x's; a base whose
+# compiler allocated them differently overrides them in BASE_SETTINGS note_regs (P1: 1.7.1 SEQ_ON r5, PAD_OFF r5, ALL_OFF
+# r9), and note_site_witness checks each against stock's own `ldrb rX, [REG, #0x31]` / `#0x32` (the event's port and
+# channel, read from the track) before the site: the `bl msg_send` check alone passed with the wrong registers on 1.7.1.
 NOTE_SITES = [  # (site, track register, role)
     ("POLYCAP_SEQ_ON_SITE", "r4", "sequencer Note On (note_route)"),
     ("POLYCAP_PAD_ON_SITE", "r4", "pad Note On (1.6.1 FUN_0805FF00)"),
@@ -1538,6 +1554,8 @@ def build(base_img, out):
         with S.group("poly_cap"):
             for site_name, reg, role in NOTE_SITES:
                 site = getattr(S, site_name)
+                reg = note_site_reg(S.module, site_name, reg)
+                note_site_witness(base_img, site, reg, site_name)
                 stub = M7_TRAMP + len(tramps)
                 code = asm(f"mov r2, {reg}; b.w {s7['h_note']:#x}", stub)   # h_note(queue, ev, track); returns to site+4
                 tramps += code + bytes(-len(code) % 4)
@@ -2782,6 +2800,36 @@ def note_on_case(status, two_data=True, native=False, guard=False):
     tail = (f"{ux('r2', r['port'])}; mov r1, r5; mov r0, {r['sink']}; bl {S.M4MIDI_SEND:#x}; "
             f"mov r0, r5; bl {S.M4MIDI_RESULT:#x}; mov r1, r0; mov r0, {r['sink']}; bl {S.M4MIDI_DONE:#x}")
     return head, sink, tail
+
+
+def note_site_reg(module, site_name, default):
+    """P1: the poly cap's track register at a site on this base (BASE_SETTINGS note_regs, else NOTE_SITES')."""
+    return BASE_SETTINGS[module].get("note_regs", {}).get(site_name, default)
+
+
+REG_ALIAS = {"sb": "r9", "sl": "r10", "fp": "r11", "ip": "r12"}
+def note_site_witness(base_img, site, reg, what, span=0x40, last=16):
+    """P1: stock's own code says which register holds the track at a poly cap site: the event's port and channel are
+    `ldrb rX, [TRACK, #0x31]` / `#0x32` in the instructions before the `bl msg_send`. Refuse unless both loads are there and
+    every one of them uses `reg` (a wrong register built silently on 1.7.1: SEQ_ON's r4 is track + 0x8000, PAD_OFF's r4 is 0).
+    The instructions are decoded from the first start in [site - span, site) whose stream ends exactly at the site."""
+    from capstone import Cs, CS_ARCH_ARM, CS_MODE_THUMB as CT, CS_MODE_MCLASS
+    md = Cs(CS_ARCH_ARM, CT | CS_MODE_MCLASS)
+    for start in range(site - span, site, 2):
+        ins = list(md.disasm(bytes(base_img[start - BASE:site - BASE]), start))
+        if ins and sum(i.size for i in ins) == site - start:
+            break
+    else:
+        raise SystemExit(f"{what} {site:#x}: no instruction stream ends at the site")
+    seen = {}
+    for i in ins[-last:]:
+        m = re.fullmatch(r"ldrb(?:\.w)?", i.mnemonic) and re.fullmatch(r"\w+, \[(\w+), #(0x3[12])\]", i.op_str)
+        if m:
+            seen.setdefault(int(m.group(2), 16), set()).add(REG_ALIAS.get(m.group(1), m.group(1)))
+    want = REG_ALIAS.get(reg, reg)
+    if set(seen) != {0x31, 0x32} or any(v != {want} for v in seen.values()):
+        raise SystemExit(f"{what} {site:#x}: the stub passes {reg} as the track, but stock reads the event's port / channel "
+                         f"from {dict((hex(k), sorted(v)) for k, v in seen.items()) or 'nothing'} before the site")
 
 
 def check_native_note_on(base_img):

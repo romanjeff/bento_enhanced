@@ -50,10 +50,36 @@ SA = REGION - SYNTH_BYTES                                       # the synth area
 SCAN_HI = D2 + 0xF60
 MAGIC = 0x31474144
 REGS = [UC_ARM_REG_R0 + i for i in range(13)] + [UC_ARM_REG_SP, UC_ARM_REG_LR]
-NOTE_SITES = [(S.POLYCAP_SEQ_ON_SITE, UC_ARM_REG_R4), (S.POLYCAP_PAD_ON_SITE, UC_ARM_REG_R4), (S.POLYCAP_SEQ_OFF_SITE, UC_ARM_REG_R4),
-              (S.POLYCAP_PAD_OFF_SITE, UC_ARM_REG_R4), (S.POLYCAP_ALL_OFF_SITE, UC_ARM_REG_R6)]
-
 CH10 = Path(sys.argv[1]).read_bytes()
+
+# P1 (1.7.1): which register holds the track at each poly cap site, read from stock's own code here (not from build.py or
+# the table): the event's port and channel are `ldrb rX, [TRACK, #0x31]` / `#0x32` before the `bl msg_send`. 1.6.x: r4 x4,
+# r6; 1.7.1's compiler moved three of them (SEQ_ON r5, PAD_OFF r5, ALL_OFF r9). A typed list (v4.47's r4/r6) let the wrong
+# registers build and pass on 1.7.1 (P1 review): the stub was fed the register the test assumed, not the one stock uses.
+from capstone import Cs, CS_ARCH_ARM, CS_MODE_THUMB, CS_MODE_MCLASS
+MD = Cs(CS_ARCH_ARM, CS_MODE_THUMB | CS_MODE_MCLASS)
+REG_NAMES = {f"r{i}": i for i in range(13)} | {"sb": 9, "sl": 10, "fp": 11, "ip": 12}
+NOTE_SITE_NAMES = ("POLYCAP_SEQ_ON_SITE", "POLYCAP_PAD_ON_SITE", "POLYCAP_SEQ_OFF_SITE", "POLYCAP_PAD_OFF_SITE",
+                   "POLYCAP_ALL_OFF_SITE")
+def stock_track_reg(img, site):
+    """The register number stock reads the event's port (+0x31) and channel (+0x32) from in the 16 instructions before
+    the site (decoded from the first start in [site - 0x40, site) whose stream ends at the site); None unless one."""
+    for start in range(site - 0x40, site, 2):
+        ins = list(MD.disasm(bytes(img[start - BASE:site - BASE]), start))
+        if ins and sum(i.size for i in ins) == site - start:
+            break
+    else:
+        return None
+    regs = set()
+    for off in ("0x31", "0x32"):
+        hit = {i.op_str.split("[")[1].split(",")[0] for i in ins[-16:]
+               if i.mnemonic in ("ldrb", "ldrb.w") and i.op_str.endswith(f", #{off}]")}
+        if not hit:
+            return None
+        regs |= hit
+    return REG_NAMES[regs.pop()] if len(regs) == 1 else None
+NOTE_SITES = [(getattr(S, n), UC_ARM_REG_R0 + stock_track_reg(CH10, getattr(S, n))) for n in NOTE_SITE_NAMES]
+
 OUT = Path(sys.argv[2])
 IMG = (OUT / "bento1.bin").read_bytes()
 SYM7 = {k: int(v, 16) for k, v in json.loads((OUT / "manifest.json").read_text())["m7_symbols"].items()}
@@ -503,6 +529,81 @@ class PolyCap(unittest.TestCase):
         self.assertEqual(len(v.out()), n0)
         v.pressure(66, 50)                         # sounding: sent
         self.assertEqual(queued(v.u)[-1], (0x5F, 0, 1, 2, 66, 50))
+
+class TrackRegisters(unittest.TestCase):
+    """P1: each site's stub hands h_note the register stock holds the track in (stock_track_reg), and build.py's witness
+    refuses any other one (1.7.1: SEQ_ON's r4 is track + 0x8000, PAD_OFF's r4 is the constant 0)."""
+    TYPED = {"stock_161": (4, 4, 4, 4, 6), "stock_168": (4, 4, 4, 4, 6), "stock_171": (5, 4, 4, 5, 9)}   # the reviews (M)
+
+    def test_stock_registers_are_the_reviewed_ones(self):
+        self.assertEqual(tuple(r - UC_ARM_REG_R0 for _, r in NOTE_SITES), self.TYPED[S.module])
+
+    def test_each_stub_passes_stocks_track_register(self):
+        for (site, treg), name in zip(NOTE_SITES, NOTE_SITE_NAMES):
+            with self.subTest(site=name):
+                bl = next(MD.disasm(IMG[site - BASE:site - BASE + 4], site))
+                self.assertEqual(bl.mnemonic, "bl")
+                stub = int(bl.op_str.lstrip("#"), 16)
+                ins = list(MD.disasm(IMG[stub - BASE:stub - BASE + 6], stub))
+                self.assertEqual((ins[0].mnemonic, ins[1].mnemonic), ("mov", "b.w"))
+                dst, src = [x.strip() for x in ins[0].op_str.split(",")]
+                self.assertEqual((dst, REG_NAMES[src]), ("r2", treg - UC_ARM_REG_R0), "h_note(queue, ev, track)")
+                self.assertEqual(int(ins[1].op_str.lstrip("#"), 16), SYM7["h_note"])
+
+    def test_build_refuses_a_register_stock_does_not_use(self):
+        import build as B
+        for (site, treg), name in zip(NOTE_SITES, NOTE_SITE_NAMES):
+            right = f"r{treg - UC_ARM_REG_R0}"
+            B.note_site_witness(CH10, site, right, name)                          # passes with stock's register
+            for wrong in ("r4", "r5", "r6", "r9"):
+                if wrong != right:
+                    with self.subTest(site=name, reg=wrong), self.assertRaises(SystemExit):
+                        B.note_site_witness(CH10, site, wrong, name)
+
+    def test_the_stub_keys_the_real_track(self):
+        """Run each patched Note On site with the track in stock's register (0 in the other candidates), then a second
+        Note On of the same note straight into h_note with the real track: it must retrigger the first, so the site keyed
+        the note to that track (with r4 at 1.7.1's SEQ_ON it would sit under track + 0x8000 or 0 and not be found)."""
+        for site, treg in NOTE_SITES[:2]:                                         # SEQ_ON, PAD_ON
+            with self.subTest(site=hex(site)):
+                u = emu(IMG)
+                tr = track(u)
+                for r in (UC_ARM_REG_R4, UC_ARM_REG_R5, UC_ARM_REG_R6, UC_ARM_REG_R9):
+                    u.reg_write(r, 0)
+                u.reg_write(treg, tr)
+                w32(u, CYC, 10_000_000)
+                ev = 0x24070000  # addr-ok: harness
+                u.mem_write(ev, struct.pack("<6I", 0x5B, 0, 1, 2, 60, 99))
+                u.reg_write(UC_ARM_REG_R0, QUEUE); u.reg_write(UC_ARM_REG_R1, ev); u.reg_write(UC_ARM_REG_SP, STACK)
+                u.emu_start(site | 1, site + 4, count=400000)
+                u.mem_write(ev, struct.pack("<6I", 0x5B, 0, 1, 2, 60, 99))
+                call(u, SYM7["h_note"], QUEUE, ev, tr)
+                self.assertEqual([(e[0], e[4]) for e in queued(u)], [(0x5B, 60), (0x5C, 60), (0x5B, 60)],
+                                 "the second On retriggers the first: both were keyed to the same track")
+
+    def test_the_off_stubs_release_the_real_tracks_voice(self):
+        """A Note On into h_note with the real track, its Note Off through each patched Off site (track in stock's
+        register, 0 in the others), then six more Ons: no steal, so the Off freed that track's voice (keyed to 0 or to
+        track + 0x8000 it would pass as an unknown Off and the sixth On would steal note 60)."""
+        for site, treg in NOTE_SITES[2:]:                                         # SEQ_OFF, PAD_OFF, ALL_OFF
+            with self.subTest(site=hex(site)):
+                u = emu(IMG)
+                tr = track(u)
+                w32(u, CYC, 10_000_000)
+                ev = 0x24070000  # addr-ok: harness
+                u.mem_write(ev, struct.pack("<6I", 0x5B, 0, 1, 2, 60, 99))
+                call(u, SYM7["h_note"], QUEUE, ev, tr)
+                for r in (UC_ARM_REG_R4, UC_ARM_REG_R5, UC_ARM_REG_R6, UC_ARM_REG_R9):
+                    u.reg_write(r, 0)
+                u.reg_write(treg, tr)
+                u.mem_write(ev, struct.pack("<6I", 0x5C, 0, 1, 2, 60, 0))
+                u.reg_write(UC_ARM_REG_R0, QUEUE); u.reg_write(UC_ARM_REG_R1, ev); u.reg_write(UC_ARM_REG_SP, STACK)
+                u.emu_start(site | 1, site + 4, count=400000)
+                for n in range(61, 67):
+                    u.mem_write(ev, struct.pack("<6I", 0x5B, 0, 1, 2, n, 99))
+                    call(u, SYM7["h_note"], QUEUE, ev, tr)
+                self.assertEqual([(e[0], e[4]) for e in queued(u)], [(0x5B, 60), (0x5C, 60)] + [(0x5B, n) for n in range(61, 67)])
+
 
 @unittest.skipUnless(POLY_AT, S5)
 class PolyHook(unittest.TestCase):

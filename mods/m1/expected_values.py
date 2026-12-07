@@ -306,6 +306,10 @@ STOCK_171 = dict(
     EV_MIDI_RT_LAST=0x63,         # MIDI_JT[8] (status 0xFC), bound cmp r5,#8 at 0x0810548A
     MIDI_RING_RD=0x2340,          # M4 reader ldr [sl+0x2000,#0x340] 0x0810542C, add.w r0,sl,#0x2340 0x08105478; M7 ctor 0x08085D36
     MIDI_RING_WR=0x2360,          # M7 writer H_RING_SITE 0x08085C60: add.w ip,r0,#0x2000; ldr [ip,#0x360]; movw #0x2360 at 0x08085C8E
+    # P1 (poly_cap + poly_at; scratch P1 reviews, skeptic re-measured):
+    MIDI_JT_FIRST=0x5B,           # M4 MIDI task subs r5,#0x5b at 0x08105488; cmp r5,#8 at 0x0810548A
+    ROUTER_SEL_TRACK=0x308,       # pad router case 0xAE: ldr.w r3,[r5,#0x308] at 0x0808933E
+    ROUTER_PAD_KEYS=0x30C,        # pad router: ldr.w r2,[r2,#0x30c] (r2 = router + 4 x track) at 0x08089350
 )
 
 EXPECTED = {"stock_161": STOCK_161, "stock_168": STOCK_168, "stock_171": STOCK_171}
@@ -328,5 +332,10 @@ BEHAVIOUR = {
         PAD_NOTE_MAX=163,                 # 0x080A25E6 cmp r0, #0xa3; movge r0, #0xa3; bic.w r0, r0, r0, asr #31
         # the step count wraps after 256 steps (play count), with a loop-boundary call: restart + 1
         LOOP_CALLS_COUNT_MODE_320=2,
+    ),
+    # P1 (1.7.1): only what poly_cap / poly_at read (test_polyat). NOTE_OFF_TIMING and LOOP_CALLS_COUNT_MODE_320 are not
+    # measured on 1.7.1 yet (P2, with retrig / cond_engine): left out, so test_s3_m7 cannot run on 1.6.8's values.
+    "stock_171": dict(
+        PAD_NOTE_MAX=163,                 # 0x080A7BA6 cmp r0, #0xa3; movge r0, #0xa3 (9/9 instructions = 1.6.8 0x080A25E0)
     ),
 }

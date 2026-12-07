@@ -42,6 +42,10 @@ SYNTHS = "analog" not in T.OMITTED and "analog" not in T.OFF
 STEP = "step.doc_begin" in SYM4                       # the per-step code (the sidecar load) is in this image
 REGION_OURS = "poly_cap" not in T.OMITTED             # the M7 takes (and zeroes) the Region (m7_polyat.c region())
 SYNTH_OURS = not {"analog", "drums"} <= T.OMITTED     # ... and the synth area with it
+# When: with a synth group in the image, at the first audio block once the M4 is up (m1_region_poll), and SYNTH_TAKE says
+# so. Without one (BE_OMIT_SYNTH: 1.6.1, 1.7.1 P1) it is v3.70's take at the first note (region()): until then the Region is
+# stock's SDRAM as the reset left it, which nothing reads (the M4 skips it: BE_REGION_UNTAKEN on 1.7.1). LazyTake covers it.
+REGION_AT_BOOT = REGION_OURS and SYNTH_OURS
 
 
 def _rig():
@@ -156,7 +160,7 @@ class Board:
             for a in (M4H + 16, M4H + 24, LOADREQ + 8):
                 mem[a - INTERNAL[0]:a - INTERNAL[0] + 4] = bytes(4)
         st["internal"] = bytes(mem)
-        if REGION_OURS:                              # P0 (1.7.1, no poly cap): stock's SDRAM, nothing of ours there
+        if REGION_AT_BOOT:                           # else stock's SDRAM until the first note (P0 1.7.1: no poly cap at all)
             st["region"] = bytes(u.mem_read(REGION, REGION_USED))
         if SYNTH_OURS:
             st["synth"] = bytes(u.mem_read(SYNTH, SYNTH_BYTES))
@@ -451,7 +455,29 @@ class BootOrder(unittest.TestCase):
         self.assertIn(b"MODS", _trailer(want))
 
 
-@unittest.skipUnless(REGION_OURS, "the poly cap (the Region's take) is not in this image")
+@unittest.skipUnless(REGION_OURS and not REGION_AT_BOOT, "the Region is taken at boot here (TakeOrder), or not ours at all")
+class LazyTake(unittest.TestCase):
+    """P1 (1.7.1, no synth group): the Region is taken at the first note, and zeroed then, whatever SDRAM held."""
+    def test_the_first_note_takes_and_zeroes_the_region(self):
+        b = Board()
+        stale = lambda d: b"\xa5" * len(d)           # the last run's SDRAM, all of it
+        b.reset(decay=stale, fill=lambda n: bytes(n))
+        b.boot()
+        self.assertIn(b"\xa5\xa5\xa5\xa5", bytes(b.u.mem_read(REGION, REGION_USED)), "not taken before a note")
+        q, ev, tr = 0x24060000, 0x24070000, 0x24064000  # addr-ok: harness
+        b.u.mem_write(tr, bytes(0x8800)); b.u.mem_write(tr + 0x31, bytes([1, 2])); b.u.mem_write(tr + 0x86D1, b"\x01")
+        b.u.mem_write(q + 0x600, bytes(4))
+        b.u.mem_write(ev, struct.pack("<6I", 0x5B, 0, 1, 2, 60, 100))
+        b.run(SYM7["h_note"], q, ev, tr)
+        size = REGION_USED if "note0" not in T.OMITTED else 9208     # sizeof(Region) without the note-0 line (test_polyat)
+        region = bytes(b.u.mem_read(REGION, size))
+        self.assertNotIn(b"\xa5\xa5\xa5\xa5", region, "taken and zeroed at the first note")
+        self.assertEqual(r32(b.u, q + 0x600), 1, "the note went out")
+        log = b.fs.get(SAVES, b"")
+        self.assertNotIn(b"curves started=", log, "the M4 never prints the Region's stats on this base")
+
+
+@unittest.skipUnless(REGION_AT_BOOT, "no take at boot in this image (no synth group: LazyTake; or no poly cap)")
 class TakeOrder(unittest.TestCase):
     """Review rev1 3 / rev2 6: the M4 reads the Region's stats (counters) and writes the synth area (ready) only after
     SYNTH_TAKE, which the M7 publishes after it zeroed both: until this review SYNTH_TAKE went out inside the

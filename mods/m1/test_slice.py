@@ -247,8 +247,10 @@ class Alignment(unittest.TestCase):
 
     def test_m4_code_is_built_strict_align_on_1_6_8(self):
         # S4+S5: 1.6.8 also compiles the recorded-word black-box log (-DBE_REC_WORD_LOG, m4_step.c / m4_diag.c); P0: 1.7.1
-        # without it (its producer is in m4_step, not ported), with BE_REGION_UNTAKEN (no poly cap: the M4 reads no Region)
-        flags = {"stock_161": [], "stock_168": ["-mstrict-align", "-DBE_REC_WORD_LOG"], "stock_171": ["-mstrict-align", "-DBE_REGION_UNTAKEN", "-DBE_ALLOC_ATOMIC"]}[S.module]
+        # without it (its producer is in m4_step, not ported), with BE_REGION_UNTAKEN (the M4 reads no Region); P1: with
+        # BE_TRACE_STATS_ONLY (no per-event trace records on 1.7.1)
+        flags = {"stock_161": [], "stock_168": ["-mstrict-align", "-DBE_REC_WORD_LOG"],
+                 "stock_171": ["-mstrict-align", "-DBE_REGION_UNTAKEN", "-DBE_ALLOC_ATOMIC", "-DBE_TRACE_STATS_ONLY"]}[S.module]
         sys.path.insert(0, str(Path(__file__).resolve().parent))
         import build
         self.assertEqual(list(build.BASE_SETTINGS[S.module]["m4_flags"]), flags)
@@ -326,6 +328,8 @@ class CacheModel(D.FatFsRig):
         ev = 0x24070000  # addr-ok: harness
         self.u.mem_write(ev, bytes([S.EV_PAD_PRESS, 0, 0, 0]) + struct.pack("<5I", 0, 1, 3, 0x9000, 0))
         call(self.u, SYM7["h_input"], 0x24071000, ev)  # addr-ok: harness (engine)
+        if D.STATS_ONLY:                                      # P1 (1.7.1): no record brought the M7 side up: a queue read does
+            call(self.u, SYM7["h_consume"], 0, 0, 0)
         w32(self.u, RINGSTAT + 20, 255)                       # (M7's view) the next queue read is the 256th
         call(self.u, SYM7["h_consume"], 0, 0, 0)            # heartbeat 256: the D0 publish
         if "stall" not in OMITTED:
@@ -336,7 +340,9 @@ class CacheModel(D.FatFsRig):
 
     def test_the_m4_sees_every_m7_line_through_the_model(self):
         saves, log = self.scenario(clean=True)
-        self.assertIn(b"PAD  0000", log, "the trace record and its head reached the M4")
+        if not D.STATS_ONLY:                                  # P1: 1.7.1 keeps no per-event records (TraceStatsOnly)
+            self.assertIn(b"PAD  0000", log, "the trace record and its head reached the M4")
+        self.assertIn("m7 dropped=0", saves, "the M7 head reached the M4")
         self.assertIn("LOAD render blocks=", saves, "the D0 lines reached the M4")
         self.assertIn("heartbeat=256", saves, "RingStat reached the M4")
         self.assertEqual(self.cache.lost, [], "a line written by both cores")
@@ -374,6 +380,8 @@ class CacheModel(D.FatFsRig):
         self.cache = M7Cache(self.u, inval=inval)
         self.pad(S.EV_PAD_PRESS, 3, 10)                       # before the M4: m4_ready() and cap_block() say no
         self.pad(S.EV_PAD_RELEASE, 3, 20)
+        if D.STATS_ONLY:                                      # P1 (1.7.1): no record calls m4_ready(), the queue read does
+            call(self.u, SYM7["h_consume"], 0, 0, 0)
         cached_early = {a & ~31 for a in (M4H, D2 + 0x1820)} <= set(self.cache.lines)   # CAPCFG at SLICE(0x1820)
         self.tick(1000)                                       # M4 boot: M4 head, CAPCFG (with its block), config
         ms = 1000
@@ -392,14 +400,17 @@ class CacheModel(D.FatFsRig):
         capb = self.m4_word(D2 + 0x1820 + 4)                  # CAPCFG->block
         slots = [struct.unpack("<6I", self.u.mem_read(capb + (5 * 2 + k) * D.PressureCapture.SLOT, 24)) for k in (0, 1)] if capb else []
         dropped = self.m4_word(D2 + 0x100 + 8)                # M7H->dropped
+        self.m7_up = self.m4_word(D2 + 0x100) == D.MAGIC     # M7H->magic: the M7 saw the M4 head's magic
         return cached_early, log, acks, slots, dropped
 
     def test_the_m7_rereads_every_m4_line_it_cached_before(self):
         cached_early, log, acks, slots, dropped = self.m4_side_scenario(inval=True)
         self.assertTrue(cached_early, "the M7 cached the M4 head and CAPCFG lines before the M4 booted")
         n = 2 * self.ROUNDS * self.PAIRS
-        self.assertEqual([k for k in range(n) if b"pad  %04x" % k not in log.lower()], [],
-                         "every record reached the M4 (a stale M4 read index stops the M7 after 17)")
+        self.assertTrue(self.m7_up, "the M7 side came up after the M4 booted")
+        if not D.STATS_ONLY:                                  # P1: 1.7.1 keeps no per-event records (TraceStatsOnly)
+            self.assertEqual([k for k in range(n) if b"pad  %04x" % k not in log.lower()], [],
+                             "every record reached the M4 (a stale M4 read index stops the M7 after 17)")
         self.assertEqual(dropped, 0)
         self.assertEqual(acks, [(1, 1), (2, 2)], "each LOADREQ advance acked (D0L->ack follows LOADREQ->req)")
         self.assertTrue(any(s[5] == 1 and s[3] >= 1 for s in slots), "a press captured into CAPCFG's block")
@@ -409,6 +420,7 @@ class CacheModel(D.FatFsRig):
         cached_early, log, acks, slots, dropped = self.m4_side_scenario(inval=False)
         self.assertTrue(cached_early)
         self.assertNotIn(b"PAD  0000", log, "the M7 never sees the M4 head's magic")
+        self.assertFalse(self.m7_up, "the M7 never sees the M4 head's magic")
         self.assertNotEqual(acks, [(1, 1), (2, 2)])
         self.assertFalse(any(s[5] == 1 for s in slots), "no capture: CAPCFG still looks unpublished")
 
@@ -694,7 +706,8 @@ class BuildRefusal(unittest.TestCase):
 
     # P0 (1.7.1): the ported groups (independent list: a change to BASE_SETTINGS must show here). Decision D4: core + bbox +
     # trace, all built by a plain build (trace's four sites reviewed 2026-12-05), stall and irq30 off as on 1.6.8.
-    P0_GROUPS = {"bbox", "trace"}
+    # P1 (2026-12-06): + poly_cap and poly_at (live External poly AT; their entries reviewed 2026-12-06).
+    P0_GROUPS = {"bbox", "trace", "poly_cap", "poly_at"}
 
     def black_box_alone_on_171(self):
         groups = {g for g, _ in self.b.PATCH_GROUPS}
@@ -702,7 +715,8 @@ class BuildRefusal(unittest.TestCase):
         self.assertEqual(set(cfg["groups"]), self.P0_GROUPS)
         self.assertFalse(self.P0_GROUPS & set(cfg["default_off"]), "D4: the P0 groups are default-on")
         _, _, _, needs = self.b.plan(S, groups - {"bbox"})
-        self.assertEqual(S.unreviewed(sorted(needs["trace"])), [], "trace's entries are reviewed on 1.7.1")
+        for g in sorted(self.P0_GROUPS - {"bbox"}):
+            self.assertEqual(S.unreviewed(sorted(needs[g])), [], f"{g}'s entries are reviewed on 1.7.1")
         inc, omitted, refused, _ = self.b.plan(S, groups - self.P0_GROUPS)
         self.assertEqual(refused, {})
         self.assertEqual(inc, {"core"} | self.P0_GROUPS)

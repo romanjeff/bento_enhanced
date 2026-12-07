@@ -399,6 +399,156 @@ REVIEWED = {
                                     "0x0816C7E8); M4_WD_SUPERVISOR 0x0810A1EC loads it for the check 0x0810A190, = 1.6.8 "
                                     "0x081085C8 but for bl targets: +0xC enable byte, +8 tick++, PcmThread [+0] > 0x1869 (6249), "
                                     "Main [+4] > 0xD04 (3332) time out (main_prof's /6249 and /3333)"),
+
+    # ======== P1 (2026-12-06): poly_cap + poly_at (live External poly AT). Each value measured by a first reviewer and
+    # re-measured by a skeptic (scratch wf: P1 reviews; capstone 5.0.7 over stock 1.7.1 565ae126 / 1.6.8 41b30cad); they agreed
+    # on every value. Where the skeptic corrected the evidence (POLY_SITE prologue order, the M4 builders' compare) its text is
+    # used; the poly cap track registers were re-measured once more by the P1 implementer (build.py note_site_witness, all
+    # three bases). The track register per site is not a table field: build.py BASE_SETTINGS note_regs (1.7.1 only).
+    "MSG_SEND": dict(value=0x080678A0,
+                     note="msg_send(queue, ev): posts an event (MIDI-out queue at engine + 0x7C8)",
+                     evidence="M: ldr.w r3,[r0,#0x600]; cmp r3,#0x3f; bhi -> bx lr (silent drop when 64 are queued); mov ip,r1; "
+                              "push {r4,r5,lr}; 24-byte copy to r0 + 24 x count; str.w count+1; pop {r4,r5,pc}: 97/97 instructions "
+                              "of 0x08067840..+0x100 = 1.6.8 0x08065AC0 but one bl outside the function (0x08067924); clobbers "
+                              "r0-r3/ip/lr only; 144 bl callers (1.6.8 143); msg-init 0x080A6680 zeroes 6 words as 1.6.8"),
+    "POLY_SITE": dict(value=0x08064706, orig="7ff40bae",
+                      note="External track handler: bne.w for event types other than note on/off (poly AT's bcond_w to its "
+                           "bank-1 trampoline)",
+                      evidence="M: 0x08064700 cmp r3,#2; beq 0x08064760; cmp r3,#3; bne.w 0x08064320 (site); mov r2,r8; add r1,"
+                               "sp,#0x20; mov r0,r6; bl PAD_NOTE_OFF 0x08062120; b 0x08064320 (= 1.6.8 0x08062980 but the bl). "
+                               "Handler 0x080642C6: push.w {r4-fp,lr}; cmp r3,r2; mov r8,r1; ldr r1,[r1]; mov r6,r0; vpush {d8,d9}; "
+                               "sub sp,#0x54 (skeptic's order). One entry, bls.w 0x08064700 at 0x0806434A (type <= 0x35, r3 = the "
+                               "raw ldrb of the event at sp+0x20). r6 = track, r8 = engine in the loop (only the init block "
+                               "0x080643E4..28 writes them, saved strd 0x080643C2 / restored ldrd 0x0806442A). Masked compare "
+                               "with 1.6.8 0x080624A0: bl targets, both jump tables (+0x1D80) and one unread literal-pool word "
+                               "0x08064568 differ. Reach: the bank-1 trampolines (<= 0x080D87FE) are 0x740F4 away, T3 +-1 MB"),
+    "POLY_RESUME": dict(value=0x08064320, note="its target (stock's other-events path: the track message loop head)",
+                        evidence="M: add r2,sp,#0x20; mov r1,sl; ldr r0,[sp,#4]; bl 0x08067840 (queue read, H_CONSUME_SITE); "
+                                 "cmp r0,#0; beq.w 0x08064480; ldrb.w r3,[sp,#0x20]: 17 instructions identical to 1.6.8 "
+                                 "0x080625A0; POLY_SITE's bne.w target"),
+    "POLY_DISPATCH": dict(value=0x08064704, note="the cmp right before POLY_SITE (tests start there)",
+                          evidence="M: 032b cmp r3,#3 at 0x08064704 (1.6.8 0x08062984); the trampoline re-tests cmp r3,#0xe"),
+    "POLYCAP_SEQ_ON_SITE": dict(value=0x0806196C, orig="05f098ff",
+                                note="bl msg_send: sequencer Note On (note_route); track in r5 on 1.7.1 (BASE_SETTINGS note_regs)",
+                                evidence="M: note_route 0x08061920: push.w {r4-sl,lr}; add.w r4,r0,#0x8000; sub sp,#0x38; mov r7,r3; "
+                                         "mov r5,r0 (0x0806192C); ldrb.w r3,[r5,#0x31] / [r5,#0x32] (0x08061954 / 5C); ldr r3,"
+                                         "[sp,#0x5c]; add r0,r3,#0x7c8; bl 0x080678A0. 1.6.8 had the roles swapped (mov r4,r0 "
+                                         "0x0805FC8C, add.w r5,r0,#0x8000). r5's only other write (0x08061A26) is after the site "
+                                         "on a path that never returns to it; the note-0 rejoin (0x08061A40..64) writes sl only. "
+                                         "Event {0x5B, timing r7, port, ch, note @0x10, vel strh @0x14} as 1.6.8. After the site "
+                                         "stock reloads r0-r3 before use; r4-r11 are callee-saved by h_note"),
+    "POLYCAP_PAD_ON_SITE": dict(value=0x0806201C, orig="05f040fc", note="bl msg_send: pad Note On (PAD_NOTE_ON); track in r4",
+                                evidence="M: PAD_NOTE_ON 0x08061FA0: mov r4,r0 at 0x08061FB8 (its only write before the pop); "
+                                         "ldrb [r4,#0x31] / [r4,#0x32] (0x08062008 / 0E); add.w r0,r8,#0x7c8; bl 0x080678A0. The "
+                                         "branches into the event block (0x08062052, 0x080620C8, 0x080620E4) keep r4. New in 1.7.1: "
+                                         "bl 0x080A4220 (plugin note feed) at 0x08061FE0, before the MIDI path. 1.6.8 0x080602F0 "
+                                         "(mov r4,r0 0x080602AA)"),
+    "POLYCAP_SEQ_OFF_SITE": dict(value=0x08061EC4, orig="05f0ecfc", note="bl msg_send: sequencer Note Off (NM_NOTE_OFF); track in r4",
+                                 evidence="M: NM_NOTE_OFF 0x08061E80: push.w {r4-sb,lr}; add.w r5,r0,#0x8000; mov r7,r3 (pad); sub "
+                                          "sp,#0x2c; mov r4,r0 (0x08061E8C); ldrb [r4,#0x31] / [r4,#0x32] (0x08061EB0 / B8); router "
+                                          "[sp,#0x48] + 0x7c8; bl 0x080678A0. r4's other write (0x08061F46) is after the site and "
+                                          "does not return to it; the note-0 rejoin writes sb only. 1.6.8 0x080601E4 (mov r4,r0)"),
+    "POLYCAP_PAD_OFF_SITE": dict(value=0x08062196, orig="05f083fb",
+                                 note="bl msg_send: pad Note Off (PAD_NOTE_OFF); track in r5 on 1.7.1 (BASE_SETTINGS note_regs)",
+                                 evidence="M: PAD_NOTE_OFF 0x08062120: mov r5,r0 (0x08062138, its only write before the site); "
+                                          "movs r4,#0 (0x0806213A: r4 is the constant zero here, so 1.6.x's r4 would key every pad "
+                                          "Note Off to track 0); ldrb.w [r5,#0x31] / [r5,#0x32] (0x0806217A / 8E); add.w r0,r8,"
+                                          "#0x7c8; bl 0x080678A0. Branches into the event block (0x080621B2, 0x08062244: note-0 "
+                                          "remaps of r6) keep r5. 1.6.8 0x08060428 (mov r4,r0 0x080603E8)"),
+    "POLYCAP_ALL_OFF_SITE": dict(value=0x08063AE8, orig="03f0dafe",
+                                 note="bl msg_send: Note Off on stop / all-off; track in sb (r9) on 1.7.1 (BASE_SETTINGS note_regs)",
+                                 evidence="M: 0x08063A60: push.w {r4-fp,lr}; mov fp,r2 (router); mov sl,r0; mov r4,r0 (steps +0x10 "
+                                          "per held note, 0x08063B60); add.w r6,r0,#0x8000 (r6 = track + 0x8000 here); mov sb,r0 "
+                                          "(0x08063A80, sb's only write before the pop 0x08063BB0); ldrb.w [sb,#0x31] / [sb,#0x32] "
+                                          "(0x08063ACA / DC); add.w r0,fp,#0x7c8; bl 0x080678A0. 1.6.8 0x08061D86: mov r6,r0 "
+                                          "(track). Event {0x5C, timing, port, ch, note sl @0x10}"),
+    "BUS_POST": dict(value=0x080A41A0, note="bus_post(bus, ev): post to every mailbox of the event's key",
+                     evidence="M: 48/48 instructions = 1.6.8 0x0809F8A0 but the tail b.w MSG_SEND (+0x58); the pad router's "
+                              "0x0E post calls it at 0x0808936A (LIVE_SITE); read by h_live (inta_live, off in P1)"),
+    "NOTE_ROUTE": dict(value=0x08061920, note="note_route(track, note, vel, timing, [sp] pad, [sp+4] router): sequencer note on",
+                       evidence="M: push.w {r4-sl,lr} (0x20) + sub sp,#0x38: pad at sp+0x58, router at sp+0x5c (read at the "
+                                "POLYCAP_SEQ_ON_SITE block); r7 = timing, r8 / sb = note / velocity (1.6.8: sb / r8, swapped; "
+                                "matters for note0, off in P1). Compiled in P1 (m7_retrig.c), called by no P1 hook"),
+    "NM_NOTE_OFF": dict(value=0x08061E80, note="sequencer Note Off (track, note, timing, pad, [sp] router)",
+                        evidence="M: push.w {r4-sb,lr} (0x1C) + sub sp,#0x2c: router at [sp,#0x48]; mov r4,r0 (track); mov r8,r1 "
+                                 "(note); mov r6,r2 (timing); mov r7,r3 (pad, new 4th argument kept as on 1.6.8's signature); "
+                                 "contains POLYCAP_SEQ_OFF_SITE. Compiled in P1 (m7_mod.c), called by no P1 hook"),
+    "PAD_NOTE_ON": dict(value=0x08061FA0,
+                        note="pad Note On (track, ev, router): ev +0xC note, +0x10 velocity, +0x14 pad; contains "
+                             "POLYCAP_PAD_ON_SITE; test_s3_m7 runs it",
+                        evidence="M: push.w {r4-sl,lr}; ldr r3,[r1,#4]; sub sp,#0x50; mov r8,r2; add.w r6,r0,#0x8000; ldrh.w sb,"
+                                 "[r1,#0x14]; ldr r5,[r1,#0xc]; mov r4,r0; ldr.w sl,[r1,#0x10]; bl 0x080A4220 (new: plugin "
+                                 "note feed, router + 0x1AC4 per-track list) before the MIDI path; the site at +0x7C"),
+    "PAD_NOTE_OFF": dict(value=0x08062120,
+                         note="pad Note Off (track, ev, router): ev +0xC note, +0x14 pad; contains POLYCAP_PAD_OFF_SITE; "
+                              "test_s3_m7 runs it",
+                         evidence="M: External handler type 3: mov r2,r8; add r1,sp,#0x20; mov r0,r6; bl 0x08062120 (0x08064710). "
+                                  "push.w {r4-sl,lr}; ldr r3,[r1,#4]; sub sp,#0x50; mov r8,r2; add.w r7,r0,#0x8000; ldrh.w sb,"
+                                  "[r1,#0x14]; bic.w r3,r3,r3,asr #31; ldr r6,[r1,#0xc] (note); mov r5,r0; movs r4,#0; bl "
+                                  "0x080A4220 (plugin note feed); the site at +0x76"),
+    "COND_LOOP_CALL_1": dict(value=0x0806248C, orig="01f018fa",
+                             evidence="M: 0x08062480..93 = 1.6.8 0x08060720 (bne.w; ldr r3,[sp,#0x14]; mov r2,sb; ldr r1,[sp,#0x10];"
+                                      " mov r0,r5; bl 0x080638C0); the target starts push.w {r4-sb,lr}; sub sp,#0x24; mov r7,r0 "
+                                      "as 1.6.8 0x08061B60. Read only by m7_conditions.c (cond_engine, off in P1; P2 re-checks)"),
+    "TICK_TO_OFFSET": dict(value=0x080A7F60,
+                           evidence="M: push {r4,lr}; mov r4,r0; sub sp,#8; mov r2,r1; mov r0,sp; add.w r1,r4,#8; bl 0x080A8F60; "
+                                    "ldr r0,[sp]; ldr r3,[r4]; subs; add sp,#8; pop: 44 instructions = 1.6.8 0x080A29A0 but 3 bl "
+                                    "(+0x58C0). Used by the curve players only (not reached in P1)"),
+    "PRODUCER_GLOBAL": dict(value=0x2401C92C,
+                            evidence="M: writer 0x080AD384 bl 0x08085CA0 (ring ctor); ldr r3,[pc,#0xf0] -> literal 0x080AD47C = "
+                                     "0x2401C92C; str r0,[r3] at 0x080AD390; 31 aligned literals (1.6.8 0x2401BD3C: 23). Read by "
+                                     "m7_mod.c ring_busy (mod_block only: nmod / mx, not built in P1) and hold's input hook. I: no "
+                                     "other writer (as on 1.6.8)"),
+    "ROUTER_SEL_TRACK": dict(value=0x308,
+                             evidence="M: pad router case 0xAE: ldr.w r3,[r5,#0x308] at 0x0808933E (r5 = router), bytes as 1.6.8 "
+                                      "0x080865BE. Read by h_live only (inta_live, off in P1); the shared source needs it"),
+    "ROUTER_PAD_KEYS": dict(value=0x30C,
+                            evidence="M: add.w r2,r5,r3,lsl #2; ldr.w r2,[r2,#0x30c] at 0x08089350; cmn.w r2,#0x100; beq.w drum "
+                                     "path 0x0808A118; as 1.6.8 0x080865D0"),
+    "MIDI_JT": dict(value=0x08105494,
+                    evidence="M: subs r5,#0x5b (0x08105488); cmp r5,#8; bhi M4_LOOP; adr r3,#4 (0x0810548E); ldr.w pc,[r3,r5,lsl "
+                             "#2]. Words 0810530B 081054E3 08105351 0810538F 081054BF 081054BF 0810540D 081053D5 081053F1 (on, off, "
+                             "bend, CC, -, -, clock, start, stop; 1.6.8 0x081053EC has the same shape); slots 4 / 5 = M4_LOOP | 1"),
+    "MIDI_JT_FIRST": dict(value=0x5B,
+                          evidence="M: subs r5,#0x5b at 0x08105488 and cmp r5,#8 at 0x0810548A bound the 9 words (1.6.8: "
+                                   "0x081053E0 / E2)"),
+    "M4_NOTE_ON_CASE": dict(value=0x0810530A,
+                            evidence="M: MIDI_JT[0] = 0x0810530B; the 0x5B guard cmp r6,#0x7f; ble.w 0x0810530A (0x081054B8). "
+                                     "add r5,sp,#4; bl BEGIN; movs r1,#0x90; bl STATUS; uxtb.w r1,sb; bl CHANNEL; uxtb r1,r6; bl "
+                                     "DATA; uxtb r1,r4; bl DATA; ldr r4,[pc,#0x1f0] (0x08105528 = 0x30001180); uxtb r2,r7; mov r1,"
+                                     "r5; mov r0,r4; bl SEND; mov r0,r5; bl RESULT; mov r1,r0; mov r0,r4; bl DONE; b M4_LOOP. Loop "
+                                     "head 0x08105428..74: entry = sl + 0x21C0 + 24 (rd & 0xF): type r5 +0, port r7 +8, ch sb +0xC, "
+                                     "note r6 +0x10, value r4 ldrh +0x14 (as 1.6.8: BASE_SETTINGS m4_note_on)"),
+    "M4_NOTE_ON_END": dict(value=0x0810534E,
+                           evidence="M: b6e0 = b 0x081054BE (M4_LOOP) at 0x0810534E, right after bl DONE at 0x0810534A"),
+    "M4_LOOP": dict(value=0x081054BE,
+                    evidence="M: ldr.w sl,[r8]; add.w r3,sl,#0x2000; ldr.w r2,[r3,#0x360]; ldr.w r3,[r3,#0x340]; cmp; bne "
+                             "0x08105428; else ldr r0,[pc,#0x54] (sink) and bl FLUSH 0x08105CA0, pop; the prologue's b at "
+                             "0x08105308, the jump table's bhi and slots 4 / 5 land here"),
+    "M4MIDI_BEGIN": dict(value=0x08105F7E, evidence="M: called at 0x0810530E by the Note On case; 13 instructions = 1.6.8 at -0x60"),
+    "M4MIDI_STATUS": dict(value=0x08105E6C, evidence="M: called at 0x08105316; 11 instructions = 1.6.8 at -0x60"),
+    "M4MIDI_CHANNEL": dict(value=0x08105E86, evidence="M: called at 0x08105320; 12 instructions = 1.6.8 at -0x60"),
+    "M4MIDI_DATA": dict(value=0x08105F26, evidence="M: called at 0x08105328 / 30; 27 instructions = 1.6.8 at -0x60"),
+    "M4MIDI_SEND": dict(value=0x08105B2C, evidence="M: called at 0x0810533C; 36 instructions = 1.6.8 at -0x60"),
+    "M4MIDI_RESULT": dict(value=0x08105E74, evidence="M: called at 0x08105342; 7 instructions = 1.6.8 at -0x60"),
+    "M4MIDI_DONE": dict(value=0x08105D9C,
+                        evidence="M: called at 0x0810534A; 32 instructions = 1.6.8 at -0x60 (skeptic, per function: a straight "
+                                 "compare of the whole builder block goes out of sync on data, so the first review's whole-block "
+                                 "claim stands only as these per-function compares; the helpers they call were not compared: I)"),
+    "M4MIDI_SINK": dict(value=0x30001180,
+                        evidence="M: the Note On case's literal 0x08105528 = 0x30001180 (ldr r4 at 0x08105334; also the bend, CC "
+                                 "and real-time cases and FLUSH's argument at 0x081054D2); 1.6.8 0x30001120. The neighbouring "
+                                 "literal 0x0810552C = 0x3000FC50 is M4MIDI_RING_PTR, not a sink"),
+    "M4_MIDI_TASK": dict(value=0x081052DC,
+                         evidence="M: ldrb r3,[r0,#1]; cbnz; bx lr; push.w {r4-sl,lr}; sub sp,#0x30; caller 0x08105530 passes "
+                                  "M4_MIDI_TASK_ARG (test_polyat only)"),
+    "M4_MIDI_TASK_ARG": dict(value=0x3000116C, evidence="M: literal 0x0810553C of the task's caller 0x08105530 (ldr r0,[pc,#8])"),
+    "M4MIDI_RING_PTR": dict(value=0x3000FC50,
+                            evidence="M: ldr.w r8,[pc,#0x224] at 0x08105304 -> literal 0x0810552C = 0x3000FC50; the loop reads "
+                                     "[r8] + 0x2340 / 0x2360 (MIDI_RING_RD / _WR) (test_polyat only)"),
+    "M4MIDI_FLUSH": dict(value=0x08105CA0,
+                         evidence="M: called at 0x081054D4 with the sink; 30 instructions = 1.6.8 0x08105C40 but the bl "
+                                  "0x081058F0 (test_polyat stubs it)"),
 }
 
 # ======== P0 new names (D6): not in stock_168 (1.6.x never builds the stack move); gen_table.py adds them as status "new".
