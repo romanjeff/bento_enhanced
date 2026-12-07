@@ -257,7 +257,8 @@ class Alignment(unittest.TestCase):
         # P1 review: the M7's flags pinned the same way (a build that lost BE_TRACE_STATS_ONLY on the M7 only passed here)
         m7 = {"stock_161": [], "stock_168": ["-DBE_NOTES_ABOVE_127", "-DBE_PLAY_COUNT_WRAP"],
               "stock_171": ["-DBE_NOTES_ABOVE_127", "-DBE_PLAY_COUNT_WRAP", "-DBE_TRACE_STATS_ONLY",
-                            "-DBE_MSENT_DRUM_MAP"]}[S.module]       # P2: retrig MIDI hits of a note-0 step mirror stock's map
+                            "-DBE_MSENT_DRUM_MAP",          # P2: retrig MIDI hits of a note-0 step mirror stock's map
+                            "-DBE_COND_RECLAIM"]}[S.module]         # P2 review: a full counter table reclaims its LRU slot
         self.assertEqual(list(build.BASE_SETTINGS[S.module]["m7_flags"]), m7)
 
 

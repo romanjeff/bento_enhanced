@@ -110,9 +110,12 @@ BASE_SETTINGS = {
     # m7_engine_witness reads the hooks' frames / registers / offsets from stock's code. step (the only way users enter
     # conditions and retrigs) stays out until Jeff decides how it is ported (P2 section). BE_MSENT_DRUM_MAP (m7_retrig.c):
     # with note0 left out, a retrig MIDI hit of a stored note 0 goes out as stock's drum note, like the step itself.
+    # BE_COND_RECLAIM (m7_conditions.c, P2 review): track objects are heap-allocated, so a full condition-counter table
+    # gives its least recently used slot to a new sequence instead of playing every condition as Always until reboot.
     "stock_171": dict(version="5.02", proven_max=0x19FE98,
                       m4_flags=("-mstrict-align", "-DBE_REGION_UNTAKEN", "-DBE_ALLOC_ATOMIC", "-DBE_TRACE_STATS_ONLY"),
-                      m7_flags=("-DBE_NOTES_ABOVE_127", "-DBE_PLAY_COUNT_WRAP", "-DBE_TRACE_STATS_ONLY", "-DBE_MSENT_DRUM_MAP"),
+                      m7_flags=("-DBE_NOTES_ABOVE_127", "-DBE_PLAY_COUNT_WRAP", "-DBE_TRACE_STATS_ONLY", "-DBE_MSENT_DRUM_MAP",
+                                "-DBE_COND_RECLAIM"),
                       groups=("trace", "bbox", "poly_cap", "poly_at", "cond_engine", "retrig", "cond_ui"),
                       default_off=("stall", "irq30", "nmod", "inta_curve",
                                    "inta_live", "step", "hold", "mx", "analog", "drums", "note0"),
@@ -3025,8 +3028,10 @@ def m7_engine_witness(base_img, groups, s=None, flags=None):
             if [t for _, t in wrap[:1]] != ["cmp r3, #0xff"] or not wrap[1][1].startswith("ble.w") \
                     or not wrap[5][1].startswith("bl ") or wrap[6][1] != f"b #{c1 - 8:#x}":
                 fail(f"the count-on wrap at {wrap[0][0]:#x} is not cmp r3, #0xff; ble.w; ...; bl WRAP; b CALL_1's setup")
-            for a, t in _ins(md, base_img, _target(wrap[5][1]), 0x300):
-                if t.startswith("push") and a > _target(wrap[5][1]):
+            pushes = 0                                          # P2 review: 1.7.1's callee opens with add.w r3, r0,
+            for a, t in _ins(md, base_img, _target(wrap[5][1]), 0x300):  # #0x8000 before its push: scan past its own
+                pushes += t.startswith("push")                  # prologue to the next function's
+                if pushes > 1:
                     break
                 if re.match(r"str\S* .*\[r\d+, #0x14\]", t):
                     fail(f"the wrap function writes {t} at {a:#x}: cond_loop's count >= 0 filter assumes it leaves +0x14")

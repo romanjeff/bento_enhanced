@@ -116,6 +116,53 @@ class Decide(unittest.TestCase):
         seq(u, row=3)                                        # another clip on the same sequence
         self.assertEqual(call(u, SYM7["cond_decide"], SEQ, 100 + LABELS.index("1:2", 0)), 1, "count restarts")
 
+    def test_owner_change_resets_the_count(self):
+        """P2 review (C3): the owner word (+0x0C, the player's ldr r3, [r5, #0xc]; build.py witness) restarts the count."""
+        u = emu(IMG)
+        for _ in range(2):
+            call(u, SYM7["cond_loop"], SEQ)                  # loop 0, 1
+        self.assertEqual(call(u, SYM7["cond_decide"], SEQ, 100 + LABELS.index("2:2"), 0), 1, "pass 2")
+        w32(u, SEQ + 16, 99)                                 # another word moves: the count stays
+        self.assertEqual(call(u, SYM7["cond_decide"], SEQ, 100 + LABELS.index("2:2"), 0), 1)
+        seq(u, owner=8)                                      # the owner changes: pass 1 again
+        self.assertEqual(call(u, SYM7["cond_decide"], SEQ, 100 + LABELS.index("1:2"), 0), 1, "count restarts")
+
+    def test_count_zero_is_a_running_pass(self):
+        """P2 review (C8): stock reaches the second boundary call with the step count (+0x14) at 0 when the clip is one
+        step long (1.7.1 0x0806269A: ldr r2, [r5, #0x14]; adds r3, r2, #1; cmp r3, [sp, #0x1c]; bge), and only a negative
+        count is a restart (the player stores -1)."""
+        u = emu(IMG)
+        w32(u, SEQ + 0x14, 0)
+        call(u, SYM7["cond_loop"], SEQ); call(u, SYM7["cond_loop"], SEQ)
+        self.assertEqual(call(u, SYM7["cond_decide"], SEQ, 100 + LABELS.index("2:2"), 0), 1, "the second boundary is pass 2")
+        self.assertEqual(call(u, SYM7["cond_decide"], SEQ, 100 + LABELS.index("1:2"), 0), 0)
+
+    # P2 review (C12): 16 counter slots. 1.6.x: a 17th sequence finds no slot and its conditions play as Always.
+    # 1.7.1 (BE_COND_RECLAIM, typed here): track objects are heap-allocated (TRACK_CTOR after a 0x8798 B new), so the 17th
+    # takes the least recently used slot and counts from pass 1.
+    COND_RECLAIM = {"stock_161": False, "stock_168": False, "stock_171": True}
+
+    def test_a_full_counter_table(self):
+        u = emu(IMG)
+        seqs = [SEQ + 0x100 * k for k in range(1, 18)]          # fields +0x0C/+0x14/+0x86C0 never collide
+        for q in seqs:
+            w32(u, q + 12, 7); w32(u, q + 0x86C0, 2); w32(u, q + 0x14, 5)
+        for q in seqs[:16]:
+            call(u, SYM7["cond_loop"], q)
+        for q in seqs[1:16]:
+            call(u, SYM7["cond_loop"], q)                    # seqs[0] is now the least recently used
+        call(u, SYM7["cond_loop"], seqs[16]); call(u, SYM7["cond_loop"], seqs[16])        # its pass 2
+        got = call(u, SYM7["cond_decide"], seqs[16], 100 + LABELS.index("1:2"), 0)
+        slots = [r32(u, COUNTERS + 32 * i) for i in range(16)]
+        if self.COND_RECLAIM[S.module]:
+            self.assertEqual(got, 0, "the 17th sequence counts its own passes (pass 2 of 1:2: skip)")
+            self.assertEqual(slots[0], seqs[16], "it took the least recently used slot")
+            self.assertEqual(slots[1:], seqs[1:16], "the live ones keep theirs")
+            self.assertEqual(r32(u, COUNTERS + 32 + 12), 1, "seqs[1] kept its count (loop 1)")
+        else:
+            self.assertEqual(got, 1, "no slot: a condition plays as Always")
+            self.assertEqual(slots, seqs[:16])
+
     def test_counters_reinitialise_per_boot_generation(self):
         u = emu(IMG, cfg_gen=1)
         u.mem_write(COUNTERS, b"\xab" * 0x200)              # RAM garbage from a previous boot
@@ -166,6 +213,27 @@ class Hooks(unittest.TestCase):
         self.assertEqual(u.reg_read(UC_ARM_REG_PC), S.COND_SKIP)
         self.assertEqual(u.reg_read(UC_ARM_REG_SP), sp, "stack balanced on the skip path")
 
+    def test_gate_reads_the_step_word_at_sp_0x3c(self):
+        """P2 review (G3): the gate trampoline's word argument is the record's +0x14 word, at the site's sp + 0x3C (the
+        record is fetched to sp + 0x28; build.py witness). A condition there gates the step, then stock rolls."""
+        word = step_make(cond=1 + LABELS.index("1:2"))
+        for loops, want in ((1, "native"), (2, "skip")):
+            with self.subTest(loops=loops):
+                u = emu(IMG)
+                for _ in range(loops):
+                    call(u, SYM7["cond_loop"], SEQ)
+                sp = STACK - 0x200
+                frame = bytearray(0x80); frame[0x29] = 50
+                frame[0x3C:0x40] = struct.pack("<I", word)
+                frame[0x38:0x3C] = frame[0x40:0x44] = struct.pack("<I", step_make(cond=1 + LABELS.index("2:2")))  # neighbours
+                u.mem_write(sp, bytes(frame))
+                u.reg_write(UC_ARM_REG_R8, SEQ); u.reg_write(UC_ARM_REG_SP, sp)
+                u.emu_start(S.COND_GATE_SITE | 1, S.COND_GATE_SITE + 4 if want == "native" else S.COND_SKIP, count=200000)
+                self.assertEqual(u.reg_read(UC_ARM_REG_PC), S.COND_GATE_SITE + 4 if want == "native" else S.COND_SKIP)
+                self.assertEqual(u.reg_read(UC_ARM_REG_SP), sp)
+                if want == "native":
+                    self.assertEqual(u.reg_read(UC_ARM_REG_R3), 50, "passing condition: stock rolls the 50 %")
+
     def test_loop_hook_is_stock_plus_count(self):
         res = []
         for img in (STOCK, IMG):
@@ -187,7 +255,8 @@ class Hooks(unittest.TestCase):
     def test_count_on_wrap_is_not_a_pass(self):
         if not self.PLAY_COUNT_WRAP[S.module]:
             self.skipTest("1.6.1 has no count-on wrap")
-        for lr, flag, count, counted in ((S.COND_LOOP_CALL_1 + 4, 1, 5, False), (S.COND_LOOP_CALL_1 + 4, 1, -1, True),
+        for lr, flag, count, counted in ((S.COND_LOOP_CALL_1 + 4, 1, 5, False), (S.COND_LOOP_CALL_1 + 4, 1, 0, False),
+                                         (S.COND_LOOP_CALL_1 + 4, 1, -1, True), (0x08061000, 1, 0, True),  # addr-ok: harness
                                          (S.COND_LOOP_CALL_1 + 4, 0, 5, True), (0x08061000, 1, 5, True)):  # addr-ok: harness
             with self.subTest(lr=hex(lr), flag=flag, count=count):
                 u = emu(IMG)
@@ -221,6 +290,50 @@ class M4UI(unittest.TestCase):
             self.assertEqual(show(v), v - 1)
         for v in (100, 134, 173, 200):
             self.assertEqual(show(v), 99, "legacy condition byte shows as Always")
+
+    def test_piano_view_shows_percentages_and_clamps_legacy_values(self):
+        """P2 review (U1): the piano-roll show site (index stored through r6), as the drum view's."""
+        store = 0x24070000  # addr-ok: harness
+        def show(v):
+            u = self.helper(S.PROB_SHOW_PIANO_SITE, {UC_ARM_REG_R3: v, UC_ARM_REG_R6: store, UC_ARM_REG_R5: store + 8},
+                            S.PROB_SHOW_PIANO_SITE + 4)
+            self.assertEqual((u.reg_read(UC_ARM_REG_R6), r32(u, store + 8)), (store, 0), "only [r6] is written")
+            return r32(u, store)
+        for v in range(1, 100):
+            self.assertEqual(show(v), v - 1)
+        for v in (100, 134, 173, 200):
+            self.assertEqual(show(v), 99, "legacy condition byte shows as Always")
+
+
+class StockBehaviour(unittest.TestCase):
+    """P2 review: expected_values.BEHAVIOUR (NOTE_OFF_TIMING, LOOP_CALLS_COUNT_MODE_320) is read only by test_s3_m7, which
+    does not run on 1.7.1 yet. Derive both from this base's stock code and hold the table to it."""
+    @classmethod
+    def setUpClass(cls):
+        import build, expected_values
+        cls.b, cls.B = build, expected_values.BEHAVIOUR[S.module]
+
+    def test_note_off_timing(self):
+        pre = [t for _, t in self.b._ins_before(self.b._thumb(), STOCK, S.NM_OFF_SITE_1, 0x20)]
+        if "bic.w r2, r2, r2, asr #31" in pre and "subs r2, r2, r0" in pre:
+            got = "offset"                                   # off - block start, clamped at 0
+        elif "subs r2, r2, r1" in pre:
+            got = "mirrored"                                 # (block start + block) - off
+        else:
+            self.fail(f"the pending note-off pass before {S.NM_OFF_SITE_1:#x} has neither shape: {pre}")
+        self.assertEqual(self.B["NOTE_OFF_TIMING"], got)
+
+    def test_loop_calls_in_count_mode(self):
+        calls = self.b.thumb_branch_callers(STOCK, S.COND_LOOP_SITE)
+        md = self.b._thumb()
+        player = next(a for a in range(calls[0][0] & ~1, calls[0][0] - 0x400, -2)
+                      if STOCK[a - BASE:a - BASE + 4] == bytes.fromhex("2de9f04f"))
+        pl = [t for _, t in self.b._ins(md, STOCK, player, 0x700)]
+        wrap = any(t == "cmp r3, #0xff" and pl[i + 1].startswith("ble.w") and pl[i + 5].startswith("bl ")
+                   and pl[i + 6] == f"b #{S.COND_LOOP_CALL_1 - 8:#x}" for i, t in enumerate(pl[:-6]))
+        self.assertEqual(self.B["LOOP_CALLS_COUNT_MODE_320"], 2 if wrap else 1, "restart (+ the 256-step wrap)")
+        self.assertEqual(wrap, Hooks.PLAY_COUNT_WRAP[S.module])
+
 
 class Extended(unittest.TestCase):
     def run_passes(self, value, passes, b=4):

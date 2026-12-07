@@ -339,6 +339,41 @@ Open after P2:
 - Device: hand-edit a copy of a project (`cond="100"` = 1:2 on a step, `"170"` = 1ST, ...), check the steps gate per
   pass, survive a 1.7.1 save, and show "Always" in the probability editor; plugins on the track see only the played steps.
 
+### P2 review (2026-12-07: safety + test review, fixes; still 5.02, sha db1084f6...)
+Every finding was reproduced in a scratch copy before a change (repo untouched until then). Results:
+- **Witness bug found by the new mutants (M):** the wrap-callee scan ("never stores to +0x14") stopped at the callee's own
+  prologue: 1.7.1's 0x08063C00 opens with `add.w r3, r0, #0x8000` before its push, so the scan read one instruction. It now
+  scans past the first push to the next one (or 0x300 B); all three bases still pass, and a store to [r4, #0x14] inside
+  the callee is refused. Same class as P1's lesson: a guard that had never been seen to fire did not work.
+- **Counter slots never freed (safety, real on 1.7.1):** TRACK_CTOR's one caller (0x0805A4A2) constructs each track in a
+  fresh 0x8798 B allocation (M), so new sequence addresses after a project load are plausible (I: not run on the device).
+  With 16 slots taken, every condition played as Always until reboot. `BE_COND_RECLAIM` (stock_171 m7_flags only,
+  m7_conditions.c): each slot carries a use stamp and a full table gives its least recently used slot to the new sequence.
+  1.6.x keep the old code (byte-identical; 1.6.8 has the same latent issue).
+- **Emit router ([sp, #32]) (test, real gap; device impact overstated):** the harness left ROUTER at the caller's [sp] and
+  [sp + 4]. retrig_emit's router reaches only mod_block (inert without mx); retrig MIDI hits use the router saved at accept
+  (m7_retrig.c, M), so a wrong slot would not have sent MIDI to arbitrary memory on 5.02. Fixed in the tests anyway: Rig.emit
+  poisons [sp + 4] / [sp + 8] and asserts retrig_emit's 5th argument; StockFrame runs stock's own six-instruction setup
+  before the processor's single bl into the trampoline (router at SEQ_PLAYER's [sp, #0x14], every other word poisoned).
+- **Witness negative tests:** StockFrame now has one image mutant (or table / clean-range override) per check, and asserts
+  the message each must fail with. Neutralising each of the 31 fail() calls in turn: 30 are caught; the remaining one
+  (`expect`'s "only N instructions") is unreachable behind "the processor does not reach the gate" (all its sites lie in
+  the processor body, whose decode stops first), an equivalent mutant.
+- **Tests for the other survivors:** the piano-roll show clamp (U1), the gate's step word at sp+0x3C with neighbours
+  poisoned (G3), owner change (C3), count 0 on the wrap filter (C7) and as a running pass (C8), a full counter table
+  (C12: Always on 1.6.x, LRU reclaim on 1.7.1), drum-map pads 7 / 8 / 15 / 16 (R5 / R6 / R7b), LATE_SAMPLES at 2400 / 2401
+  (R8; the 48 kHz rate stays I). BEHAVIOUR NOTE_OFF_TIMING / LOOP_CALLS_COUNT_MODE_320 are now derived from each base's
+  stock code by test_conditions StockBehaviour (B1), not only by test_s3_m7. All the review's code mutants rebuilt and
+  re-run: killed.
+- **Not fixable off the device (open, in the 5.02 CHECKLIST):** other 1.7.1 readers of a 100..173 probability byte (draw,
+  copy / paste, plugin feed); stock never writing the note's +0x14 word on live record / paste / plugin notes (a stray
+  0xB5..0xB7 top byte would gate or retrig); the cost of the emit hook's per-block work (compare 5.01's stall / trace stats).
+
+Build `~/bento/out/m1-p2r-20261207`: BE5.02, sha256 `db1084f644c2d481cfdfdeb15bcfe9c42636e90ba05cd7dfd291b38c283f0601`, image
+0x195800 B (42,648 B under the ceiling), M7 code 11,032 B (+40), 48 writes, reversal verified. Suites (one full run):
+8 suites, 319 tests, 62 skipped, 0 failures. test_conditions / test_retrig also pass on the 1.6.8 and 1.6.1 default
+builds. `tools/test_build_identity.py`: all five 1.6.x images identical. Kit: `flashento_enhanced-v5.02`.
+
 ## Plugins
 Prototypes (SDK work copy `bento_mods\plugin SDK\work\`, all pass `mpsdk test`/`build`, each independently reviewed;
 CPU is emulated instr/sample against a 500-cycle budget, pending device CPI):
