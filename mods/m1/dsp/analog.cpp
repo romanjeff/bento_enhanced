@@ -78,43 +78,44 @@ typedef unsigned char u8;
 #define AN_E5 1      /* the glide coefficient is cached per root */
 #endif
 
-/* oscillator fields read the way stock's render reads them (S_WT_OSC_RENDER) */
-#define OSC_DETUNE_MILLI 0x0Cu     /* int, 1/1000 semitone */
-#define OSC_OCTAVES 0x04u          /* float */
-#define OSC_PITCH_PARAM 0x70u      /* modulated parameter: pitch (octaves) */
-#define OSC_NOTE 0x10u
-#define OSC_POSITION_PARAM 0x30u   /* Position 0..1 (the wavetable frame; an Analog oscillator plays Shape instead) */
-#define OSC_LEVEL_PARAM 0xB0u
-#define OSC_SMOOTH 0xF8u           /* level smoother */
-#define OSC_MOVING 0x104u          /* smoother still moving: not silent at level 0 */
-#define OSC_RATE_DIV 0x108u
-#define OSC_POSITION 0x20u         /* written: the integer position, as stock */
-#define OSC_RATE 0x1E8u            /* written: the playback rate, as stock */
+/* oscillator fields read the way stock's render reads them (S_WT_OSC_RENDER). P4: each stock field offset is a base-table
+ * entry (bases/stock_*.py, the BE4.46 literal on 1.6.8), read back from stock's code at every build (synth_witness.py) */
+#define OSC_DETUNE_MILLI S_OSC_DETUNE_MILLI /* int, 1/1000 semitone */
+#define OSC_OCTAVES S_OSC_OCTAVES  /* float */
+#define OSC_PITCH_PARAM S_OSC_PITCH_PARAM /* modulated parameter: pitch (octaves) */
+#define OSC_NOTE S_OSC_NOTE
+#define OSC_POSITION_PARAM S_OSC_POSITION_PARAM /* Position 0..1 (the wavetable frame; an Analog oscillator plays Shape instead) */
+#define OSC_LEVEL_PARAM S_OSC_LEVEL_PARAM
+#define OSC_SMOOTH S_OSC_SMOOTH    /* level smoother */
+#define OSC_MOVING S_OSC_MOVING    /* smoother still moving: not silent at level 0 */
+#define OSC_RATE_DIV S_OSC_RATE_DIV
+#define OSC_POSITION S_OSC_POSITION /* written: the integer position, as stock */
+#define OSC_RATE S_OSC_RATE        /* written: the playback rate, as stock */
 /* BE4.40 mixed sync: stock's Wavetable oscillator, read only (S; wf/sync design, measured kstate.py / probe_param.py) */
-#define OSC_RESET_FLAG 0x1EDu      /* WTOscReset (key 0xC6, WT_OSC_PROPERTY 0x08081AA8 strb (value != 0)); note start passes it
+#define OSC_RESET_FLAG S_OSC_RESET_FLAG /* WTOscReset (key 0xC6, WT_OSC_PROPERTY 0x08081AA8 strb (value != 0)); note start passes it
                                     * to the kernel reset 0x080A1FC0, which zeroes the index only when it is set; ctor 1 */
-#define OSC_KFRAC 0x1CCu           /* the kernel's phase: f32 fraction (kernel +0xC0), u32 index (+0xC4) and table length */
-#define OSC_KIDX 0x1D0u            /* (+0xD4, 2048 / D at mip D): stock's phase is exactly (idx + frac) / len (M, kstate.py: */
-#define OSC_KLEN 0x1E0u            /* spread 0 at D 4 / 16 / 64, with vibrato); set by the note start and the mip select */
+#define OSC_KFRAC S_OSC_KFRAC      /* the kernel's phase: f32 fraction (kernel +0xC0), u32 index (+0xC4) and table length */
+#define OSC_KIDX S_OSC_KIDX        /* (+0xD4, 2048 / D at mip D): stock's phase is exactly (idx + frac) / len (M, kstate.py: */
+#define OSC_KLEN S_OSC_KLEN        /* spread 0 at D 4 / 16 / 64, with vibrato); set by the note start and the mip select */
 /* BE4.40 Shape modulation: stock's modulated parameter (PARAM_VALUE 0x080A09A0: value = clamp(sum over the slots in the
  * order bytes of amount x source+4, min, max)); slot 0 is the parameter's own value (the knob: the osc ctor's source at
  * osc+0x28 for Position), slots 1..4 the routed sources (PARAM_CONNECT 0x080A0920: (param, source, r2 0..3 -> slot r2 + 1,
  * amount s0), which rebuilds the order; the osc class's slot 10 0x08081B60 routes key 0xC9 to Position, osc+0x30) (S) */
-#define PARAM_ORDER 0x28u
-#define PARAM_COUNT 0x30u
-#define PARAM_CACHE 0x3Cu          /* PARAM_VALUE stores its result here (0x080A0A52 vstr s0, [r0, #0x3c]) (S) */
-#define SUB_DETUNE 0x04u           /* the sub oscillator's octave offset, reread by its render each block */
+#define PARAM_ORDER S_PARAM_ORDER
+#define PARAM_COUNT S_PARAM_COUNT
+#define PARAM_CACHE S_PARAM_CACHE  /* PARAM_VALUE stores its result here (0x080A0A52 vstr s0, [r0, #0x3c]) (S) */
+#define SUB_DETUNE S_SUB_DETUNE    /* the sub oscillator's octave offset, reread by its render each block */
 /* P3 Q4: the sub oscillator (voice +0x4C, its own class; its render 0x080A0DE0, read by hand) as its render reads it */
-#define SUB_FINE_MILLI 0x0Cu       /* int, 1/1000 semitone (its key 3) */
-#define SUB_NOTE 0x10u
-#define SUB_PITCH_PARAM 0x84u      /* modulated parameter: pitch (octaves) */
-#define SUB_OCT_DIV 0xDCu          /* u32: the octaves its rate is below 48 kHz's, plus 1 (2 at the device's 2N: engine init) */
-#define SUB_PW_PARAM 0xE4u         /* modulated parameter: the Square's pulse width 0..1 */
-#define SUB_CORE 0x20u             /* its oscillator core: wave byte +0, sine table +4, phase +8, stride +0x10, width +0x18 */
-#define VOICE_OSC1 0x178u          /* the voice's oscillator pointers (stock's root ctor: WT1, WT2, sub; rc33 p0/probe3.py) */
-#define VOICE_OSC2 0x17Cu
-#define MSG_KEY 0x0Cu              /* a set_property message (SET_PROPERTY's layout): u16 key, u32 value */
-#define MSG_VALUE 0x10u
+#define SUB_FINE_MILLI S_SUB_FINE_MILLI /* int, 1/1000 semitone (its key 3) */
+#define SUB_NOTE S_SUB_NOTE
+#define SUB_PITCH_PARAM S_SUB_PITCH_PARAM /* modulated parameter: pitch (octaves) */
+#define SUB_OCT_DIV S_SUB_OCT_DIV  /* u32: the octaves its rate is below 48 kHz's, plus 1 (2 at the device's 2N: engine init) */
+#define SUB_PW_PARAM S_SUB_PW_PARAM /* modulated parameter: the Square's pulse width 0..1 */
+#define SUB_CORE S_SUB_CORE        /* its oscillator core: wave byte +0, sine table +4, phase +8, stride +0x10, width +0x18 */
+#define VOICE_OSC1 S_VOICE_OSC1_PTR /* the voice's oscillator pointers (stock's root ctor: WT1, WT2, sub; rc33 p0/probe3.py) */
+#define VOICE_OSC2 (S_VOICE_OSC1_PTR + 4u)
+#define MSG_KEY S_MSG_KEY          /* a set_property message (SET_PROPERTY's layout): u16 key, u32 value */
+#define MSG_VALUE S_MSG_VALUE
 #define NO_NOTE 0xFFFFFFFFu
 
 struct Root {                      /* per Wavetable root, M7 private: the glide's memory */

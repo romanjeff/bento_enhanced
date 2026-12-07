@@ -24,6 +24,7 @@ import bases
 from bases import literal_check
 from expected_values import EXPECTED
 import step_witness
+import synth_witness
 
 BASE = 0x08040000
 S = None   # the base's table (bases.Base), set by use_base(); stock addresses are S.<NAME>
@@ -121,14 +122,21 @@ BASE_SETTINGS = {
     # so m4_step.c hides the Note Mod button (BE_NO_NMOD). P3 review: BE_ALLOC_ATOMIC also masks the step code's bump
     # allocations (m4_step.c bump_take: PadState, ModCfg, the curve pool); BE_DOC_SKIP_PLUGINS matches only the root's
     # /Plugins/; BE_DRUM_SLOT_BACKOFF (m4_step.c drum_slots_ours): drum slots 5-8 are bound only while each is empty or ours.
-    "stock_171": dict(version="5.03", proven_max=0x19FE98, doc_read_callers=6,
+    # P4 (docs/plan-171-port.md, P4 section; Jeff 2026-12-07): analog (the BE4.21-4.46 Wavetable synth engine). Its stock
+    # offsets / ids / frame slots / template bounds are table entries read back from stock's code (synth_witness.py).
+    # prop_template_n / _form: 1.7.1's template has 0x321 entries and its users hold the count in movw lr / mov.w r8 (not 1.6.x's
+    # cmp.w r3): build.py patches those, with no pad entry. dsp: the DSP ELF is split (dsp_split.ld): the per-sample / per-block
+    # code in window A (bank 1, M7_DSP .. M7_DSP_LIMIT, 0x100 aligned, not 4 KB), the event-rate / rare code at DSP_COLD in the
+    # bank-2 append run (executes through the default map like M7_CODE; nothing of it runs before MPU_SETUP).
+    "stock_171": dict(version="5.04", proven_max=0x19FE98, doc_read_callers=6, prop_template_n=0x321, prop_template_form="movw",
+                      dsp=dict(split=True, align=0x100, hot_slack=0x400),
                       m4_flags=("-mstrict-align", "-DBE_REGION_UNTAKEN", "-DBE_ALLOC_ATOMIC", "-DBE_TRACE_STATS_ONLY",
                                 "-DBE_DOC_SKIP_PLUGINS", "-DBE_DRUM_SLOT_BACKOFF"),
                       m7_flags=("-DBE_NOTES_ABOVE_127", "-DBE_PLAY_COUNT_WRAP", "-DBE_TRACE_STATS_ONLY", "-DBE_MSENT_DRUM_MAP",
                                 "-DBE_COND_RECLAIM"),
-                      groups=("trace", "bbox", "poly_cap", "poly_at", "cond_engine", "retrig", "cond_ui", "step"),
+                      groups=("trace", "bbox", "poly_cap", "poly_at", "cond_engine", "retrig", "cond_ui", "step", "analog"),
                       default_off=("stall", "irq30", "nmod", "inta_curve",
-                                   "inta_live", "hold", "mx", "analog", "drums", "note0"),
+                                   "inta_live", "hold", "mx", "drums", "note0"),
                       omit_off=("drums",),
                       m4_note_on=dict(msg="add r5, sp, #4; ", ch="r9", note="r6", val="r4", port="r7", sink="r4", sink_lit=True),
                       note_regs=dict(POLYCAP_SEQ_ON_SITE="r5", POLYCAP_PAD_OFF_SITE="r5", POLYCAP_ALL_OFF_SITE="r9"),
@@ -446,7 +454,8 @@ GROUP_NAMES = {
                "WT_VOICE_ALLOC", "WT_VOICE_OSC1",   # (S1 fix: the connect's Wavetable-voice gate)
                # BE4.46 S2: the Wavetable Mod Matrix page lists them (the source list, the validator, the names)
                "MX_WT_SRC_LIST", "MX_WT_SRC_LIT", "MX_SRC_VALID_LIT", "MX_WT_ROWS_SITE", "MX_WT_ROWS", "MX_SRC_VALID",
-               "MX_SRC_NAME", "MXV_TYPE", "MXV_SRC_LIST", "MXV_SRC_N", "TYPE_WAVETABLE"),
+               "MX_SRC_NAME", "MXV_TYPE", "MXV_SRC_LIST", "MXV_SRC_N", "TYPE_WAVETABLE")
+              + synth_witness.READS,   # P4: synth_witness.py reads these from the table (fmenv_connect: VOICE_WT1 / VOICE_OSC1_PTR)
     # S6c (1.6.8): the M7 site (D1, the render entry; review B1 retired the two voice-start sites) and the synth area / DSP
     # window it shares with analog. The shared blocks are checked and built under whichever synth group is in the image
     # (build(): synth_g); a BE_DISABLE bisect of one of them leaves the other's code and memory working.
@@ -545,9 +554,13 @@ def plan(base, disabled):
     verified = BASE_SETTINGS[base.module]["groups"]
     m7_flags = BASE_SETTINGS[base.module]["m7_flags"]                 # the defines the M7 code is compiled with
     moved = stack_move_flags(base.module)                             # diag_shared.h: selects (and requires) the moved bounds
-    refs = {src: source_refs(base, src, disabled, (m7_flags if src.startswith("m7_") else ()) + moved) for src, _, _ in SOURCES}
+    # P4: the groups this base always leaves out (omit_off) are compiled out of every source (build() passes their
+    # OMIT_DEFINES too), so their code's entries are not counted as another group's needs (1.7.1: m4_synth.c's drum code)
+    off = set(BASE_SETTINGS[base.module].get("omit_off", ())) - ENABLED
+    pre = tuple(omit_flags(off))
+    refs = {src: source_refs(base, src, disabled, (m7_flags if src.startswith("m7_") else ()) + moved + pre) for src, _, _ in SOURCES}
     # a source shared with an OMIT_DEFINES group (m4_step.c: step + mx): what it uses without that group's code
-    lean = {src: source_refs(base, src, disabled, tuple(omit_flags(gs)) + moved)
+    lean = {src: source_refs(base, src, disabled, tuple(omit_flags(set(gs) | off)) + moved)
             for src, _, gs in SOURCES if any(g in OMIT_DEFINES for g in gs)}
     def needs(g):
         n = set(GROUP_NAMES[g]) | (set(BASE_SETTINGS[base.module].get("core_names", ())) if g == "core" else set())
@@ -678,6 +691,7 @@ def layout_packed(S, lay):
     return L
 
 
+SYNTH_W = {}                          # set by build(): synth_witness.check's values (the wrappers' frame slots, registers)
 GUARD_WINDOWS = ()                    # set by build(): our places in the stock M7 image's zero gap (+ the DSP window with a synth)
 
 
@@ -878,12 +892,44 @@ DSP_REFUSED_LIBM = re.compile(r"^(rint|nearbyint|l?l?round|l?l?rint|fmin|fmax|fl
                               r"log|log2|log10|log1p|pow)[fl]?$")
 
 
-def compile_dsp(srcs, ld, out, origin, limit, defines=()):
-    """The DSP sources, each at its own optimisation level, linked at [origin, limit) (ld's MEMORY set as compile_elf does)."""
-    text, n = re.subn(r"ORIGIN = 0x[0-9A-Fa-f]+, LENGTH = 0x[0-9A-Fa-f]+",
-                      f"ORIGIN = {origin:#x}, LENGTH = {limit - origin:#x}", Path(ld).read_text())
-    if n != 1:
-        raise SystemExit(f"{ld}: expected one MEMORY line")
+# P4 (1.7.1): the DSP functions that go to the cold block (dsp_split.ld), measured on the BE4.46 sources (P4 inventory,
+# M sizes): each runs at event rate (a property, a note start, a routing change) or only on a rare per-block path (a Shape
+# modulated below the saw, a frame change in the tier-3 reader, a sync engage), never per sample. The entry points the
+# trampolines call are KEPT (DSP_COLD_KEEP). check_dsp_elf refuses a DSP_HOT_FUNCS function placed cold.
+DSP_COLD_KEEP = ("an_prop", "an_note", "x2_connect", "x2_clear")
+DSP_COLD_FUNCS = DSP_COLD_KEEP + ("wt_prop", "wt_feed", "x2_tidy", "x2_mask", "x2_find", "x2_drop", "x2_lose", "x2_has_voice",
+                                  "area_ok", "seed", "glide_coef", "wt_init", "reshape_low", "wt_frame_dc", "wt_settle")
+DSP_HOT_FUNCS = ("an_enter", "an_osc", "an_render", "an_render_fm", "an_master", "an_sub_copy", "an_feed", "an_track",
+                 "an_reshape", "wt_rd", "wt_rdc", "wt_rdr", "wt_rdf", "wt_rdfc", "wt_rdx", "wt_feed_b", "wt_play", "wt_body",
+                 "wt_kern", "wt_fm_osc", "fm_slow", "low_step", "run_flat", "fm_setup", "fm_env_step", "x2_enter", "sub_fill",
+                 "memcpy")
+
+
+def dsp_cold_sections(names, keep):
+    """dsp_split.ld's COLD_SECTIONS: each function's input section by its exact name (extern "C": .text.<name>; a static
+    C++ function: .text._ZL<len><name><params>, matched as .text._ZL<len><name>* with nothing between name and params)."""
+    plain = " ".join(f".text.{n}" for n in names if n in keep)
+    stat = " ".join(f".text._ZL{len(n)}{n}*" for n in names if n not in keep)   # (the length fixes the name)
+    return f"KEEP(*({plain})) *({stat})"
+
+
+def compile_dsp(srcs, ld, out, origin, limit, defines=(), cold=None):
+    """The DSP sources, each at its own optimisation level, linked at [origin, limit) (ld's MEMORY set as compile_elf does).
+    P4: cold = (origin, limit): a split link (dsp_split.ld), DSP_COLD_FUNCS at the cold block."""
+    if cold:
+        text = Path(ld).read_text()
+        text, n = re.subn(r"HOT \(rx\) : ORIGIN = 0x[0-9A-Fa-f]+, LENGTH = 0x[0-9A-Fa-f]+",
+                          f"HOT (rx) : ORIGIN = {origin:#x}, LENGTH = {limit - origin:#x}", text)
+        text, n2 = re.subn(r"COLD \(rx\) : ORIGIN = 0x[0-9A-Fa-f]+, LENGTH = 0x[0-9A-Fa-f]+",
+                           f"COLD (rx) : ORIGIN = {cold[0]:#x}, LENGTH = {cold[1] - cold[0]:#x}", text)
+        if n != 1 or n2 != 1 or text.count("COLD_SECTIONS") != 1:
+            raise SystemExit(f"{ld}: expected one HOT and one COLD MEMORY line and one COLD_SECTIONS")
+        text = text.replace("COLD_SECTIONS", dsp_cold_sections(DSP_COLD_FUNCS, DSP_COLD_KEEP))
+    else:
+        text, n = re.subn(r"ORIGIN = 0x[0-9A-Fa-f]+, LENGTH = 0x[0-9A-Fa-f]+",
+                          f"ORIGIN = {origin:#x}, LENGTH = {limit - origin:#x}", Path(ld).read_text())
+        if n != 1:
+            raise SystemExit(f"{ld}: expected one MEMORY line")
     ldo = out.with_suffix(".ld")
     ldo.write_text(text)
     syms_h = out.parent / "stock_syms.h"
@@ -901,7 +947,7 @@ def compile_dsp(srcs, ld, out, origin, limit, defines=()):
         objs.append(str(o))
     subprocess.run([*common, "-Wl,--gc-sections", f"-Wl,--script={ldo}", "-Wl,--entry=0", *objs, "-o", str(out)], check=True)
     e = out.read_bytes()
-    check_dsp_elf(e, origin, limit)
+    check_dsp_elf(e, origin, limit, cold)
     return e
 
 
@@ -924,9 +970,19 @@ def elf_sections(e):
     return out, syms
 
 
-def check_dsp_elf(e, origin, limit):
+def dsp_func_name(sym):
+    """The source name of a DSP symbol: an_prop -> an_prop, _ZL7wt_propPvjji -> wt_prop, _ZN12_GLOBAL__N_17fm_slowE.. ->
+    fm_slow, _ZN12_GLOBAL__N_18run_flatILi0EE.. -> run_flat."""
+    m = re.match(r"_Z(?:L|N12_GLOBAL__N_1)(\d+)", sym)
+    return sym[m.end():m.end() + int(m.group(1))] if m else sym
+
+
+def check_dsp_elf(e, origin, limit, cold=None, hot_slack=0):
     """Refuse a DSP ELF that would not run as built: undefined symbols, any soft-float or double helper (the soft-float
-    trap above; one stray double pulls in about 700 B of compiler_rt), RAM data, constructors, unwind tables."""
+    trap above; one stray double pulls in about 700 B of compiler_rt), RAM data, constructors, unwind tables. P4 (split,
+    cold = (origin, limit)): .text.cold at the cold block and inside it, .text ends hot_slack below the window's end, every
+    function of the cold block is a DSP_COLD_FUNCS one and every DSP_HOT_FUNCS one is in the window (a per-sample function
+    in bank 2, or an unlisted function there, refuses)."""
     secs, syms = elf_sections(e)
     for n in DSP_REFUSED_SECTIONS:
         if n in secs and secs[n][2]:
@@ -943,8 +999,20 @@ def check_dsp_elf(e, origin, limit):
         raise SystemExit(f"DSP ELF: soft-float / double helpers linked in {bad}: single precision, hard float only "
                          f"(the CPU string must carry the FPU: {' '.join(DSP_CPU)})")
     text = secs.get(".text")
-    if not text or text[1] != origin or text[1] + text[2] > limit:
-        raise SystemExit(f"DSP ELF: .text at {text and hex(text[1])} + {text and text[2]} is not at its origin {origin:#x} inside {limit:#x}")
+    if not text or text[1] != origin or text[1] + text[2] > limit - hot_slack:
+        raise SystemExit(f"DSP ELF: .text at {text and hex(text[1])} + {text and text[2]} is not at its origin {origin:#x} inside "
+                         f"{limit:#x} - {hot_slack:#x} B of slack")
+    if cold:
+        tc = secs.get(".text.cold")
+        if not tc or tc[1] != cold[0] or tc[1] + tc[2] > cold[1]:
+            raise SystemExit(f"DSP ELF: .text.cold at {tc and hex(tc[1])} + {tc and tc[2]} is not at {cold[0]:#x} inside {cold[1]:#x}")
+        funcs = {dsp_func_name(n): v & ~1 for n, v, shndx, info in syms if info & 15 == 2}
+        in_cold = {f for f, v in funcs.items() if cold[0] <= v < cold[1]}
+        stray = sorted(in_cold - set(DSP_COLD_FUNCS))
+        hot_out = sorted(f for f in DSP_HOT_FUNCS if f in funcs and not origin <= funcs[f] < limit)
+        if stray or hot_out:
+            raise SystemExit(f"DSP ELF (split): {stray} in the cold block are not DSP_COLD_FUNCS; {hot_out} (per sample / per "
+                             f"block) are not in window A")
 
 
 M7_IMAGE_END = 0x080E0000      # the M7 image's flash ends here; the disk-mode image starts (docs/architecture.md)
@@ -957,7 +1025,18 @@ def check_dsp_assumptions(img, S):
     run over the trampolines and the C slice)."""
     def fail(what): raise SystemExit(f"DSP window ({S.label}, S6a): {what}; re-verify M7_DSP for this firmware")
     lo, hi = S.M7_DSP, S.M7_DSP_LIMIT
-    if lo & 0xFFF or hi & 0xFFF or not lo < hi <= S.M7_TRAMP:
+    dsp = BASE_SETTINGS[S.module].get("dsp")
+    if dsp:
+        # P4 (1.7.1, packed layout D2): window A sits right above our bank-1 slots (the trampolines, then the clean-start
+        # stub's 0x100 B) and ends where the M7 image does (the disk-mode image starts at M7_IMAGE_END; never above it);
+        # dsp["align"]-aligned, not 4 KB. Our slots below it are not stock's: the zero check below covers the base bytes.
+        L = globals()                              # this base's layout (use_base), not re-read under the synth group
+        if lo != L["CTRL_STARTUP_LIMIT"] or lo % dsp["align"] or hi != M7_IMAGE_END or not lo < hi:
+            fail(f"{lo:#x}..{hi:#x} is not the window from the clean-start slot's end {L['CTRL_STARTUP_LIMIT']:#x} "
+                 f"({dsp['align']:#x} aligned) to the M7 image's end {M7_IMAGE_END:#x}")
+        if not L["DSP_COLD"] < L["DSP_COLD_LIMIT"] <= FORBIDDEN_FROM:
+            fail(f"the cold DSP block {L['DSP_COLD']:#x}..{L['DSP_COLD_LIMIT']:#x} is not below {FORBIDDEN_FROM:#x}")
+    elif lo & 0xFFF or hi & 0xFFF or not lo < hi <= S.M7_TRAMP:
         fail(f"{lo:#x}..{hi:#x} is not a 4 KB aligned window below our M7 slice (M7_TRAMP {S.M7_TRAMP:#x})")
     if any(img[lo - 0x300 - BASE:hi - BASE]):
         fail("the window (and the 0x300 B guard below it) is not all zero in the base image")
@@ -1018,14 +1097,34 @@ def check_ctrl_placement(S, window):
             fail(f"{name} {lo:#x}..{hi:#x} runs past the M7 image's end {M7_IMAGE_END:#x} (the disk-mode image)")
 
 
-def elf_load(e, lo, hi):
+def elf_load_regions(e, regions):
+    """P4 (split DSP): [(load address, bytes) per region (None, b"" where the ELF has nothing)], symbols. Every loadable
+    segment must lie inside one region, at most one segment per region (the linker's header-only segment is skipped)."""
+    phoff, shoff = struct.unpack_from("<II", e, 28)
+    phentsize, phnum = struct.unpack_from("<HH", e, 42)
+    got = [None] * len(regions)
+    for i in range(phnum):
+        t, off, va, _, fsz, msz, flags, _ = struct.unpack_from("<8I", e, phoff + i * phentsize)
+        if t != 1 or not msz or (off == 0 and va + fsz <= min(lo for lo, _ in regions)):
+            continue
+        k = [j for j, (lo, hi) in enumerate(regions) if lo <= va and va + msz <= hi]
+        if len(k) != 1 or got[k[0]] is not None or msz != fsz:
+            raise ValueError(f"segment {va:#x}+{msz:#x}: not one per region, inside it, without zero-fill")
+        got[k[0]] = (va, e[off:off + fsz])
+    if got[0] is None:
+        raise ValueError("no segment in the first region")
+    syms = elf_load(e, 0, 0x100000000, syms_only=True)
+    return [g if g else (None, b"") for g in got] + [syms]
+
+
+def elf_load(e, lo, hi, syms_only=False):
     """Return (load address, bytes) of the single loadable segment inside [lo, hi), plus symbols.
     The linker also emits a PT_LOAD for its own ELF headers below ORIGIN; those bytes are never
     written to the image (they would land on Lab's code), and any other stray segment is an error."""
     phoff, shoff = struct.unpack_from("<II", e, 28)
     phentsize, phnum, shentsize, shnum = struct.unpack_from("<HHHH", e, 42)
     segs = []
-    for i in range(phnum):
+    for i in range(0 if syms_only else phnum):
         t, off, va, _, fsz, msz, flags, _ = struct.unpack_from("<8I", e, phoff + i * phentsize)
         if t == 1 and msz:
             hdr_only = off == 0 and va + fsz <= lo  # ELF/program headers, not part of our code
@@ -1036,7 +1135,7 @@ def elf_load(e, lo, hi):
             if msz != fsz:
                 raise ValueError("unexpected .bss/zero-fill in segment: this code must have no RAM data")
             segs.append((va, e[off:off + fsz], flags))
-    if len(segs) != 1:
+    if len(segs) != 1 and not syms_only:
         raise ValueError(f"expected one loadable segment, got {[(hex(v), len(b)) for v, b, _ in segs]}")
     syms = {}
     secs = [struct.unpack_from("<10I", e, shoff + i * shentsize) for i in range(shnum)]
@@ -1049,6 +1148,8 @@ def elf_load(e, lo, hi):
             nm, val, _, info, _, _ = struct.unpack_from("<IIIBBH", e, s[4] + j)
             if info & 15 == 2:  # STT_FUNC
                 syms[names[nm:].split(b"\0")[0].decode()] = val & ~1
+    if syms_only:
+        return syms
     va, data, _ = segs[0]
     return va, data, syms
 
@@ -1099,7 +1200,8 @@ def fmenv_offsets():
 # value. Scratch: r3 (idx path) / r2 (sub path), written before any read on every path from the join (S); the flags are set
 # before any read there too (idx: adds r0, r5, r0; sub: cmp r6, #2).
 FMENV_STUB_BYTES = 14
-FMENV_OSC1_PTR, FMENV_OSC1_AT = 0x178, 0x7A4          # the voice's OSC1 pointer and where a Wavetable voice's OSC1 is (S)
+# P4: the voice's OSC1 pointer and where a Wavetable voice's OSC1 is are the table's VOICE_OSC1_PTR / VOICE_WT1 (1.6.8 / 1.7.1:
+# 0x178 / 0x7A4, read from WT_ROOT_CTOR by synth_witness.py); the voice register per path is read before each tbh there too
 def fmenv_stub(at, voice, body):
     """(bytes, offset of id 6's entry, offset of id 3's entry): addw r1, voice, #src + 4 (id 6); b.n join; addw r1, voice,
     #src (id 3); join: b.w body."""
@@ -1118,7 +1220,7 @@ def fmenv_body(voice, tmp, nxt):
     """The connect's body for one path (r1 = the stub's pointer): not a Wavetable voice -> stock's movs r1, #0 (nxt - 2);
     else FMENV_ON 0 (first connect) -> FMENV_ON = r1 and both values 1.0; then the join (nxt). 42 B."""
     src, val, on, end = fmenv_offsets()
-    return (f"ldr.w {tmp}, [{voice}, #{FMENV_OSC1_PTR:#x}]; subw {tmp}, {tmp}, #{FMENV_OSC1_AT:#x}; cmp {tmp}, {voice}; "
+    return (f"ldr.w {tmp}, [{voice}, #{S.VOICE_OSC1_PTR:#x}]; subw {tmp}, {tmp}, #{S.VOICE_WT1:#x}; cmp {tmp}, {voice}; "
             f"bne other; ldr.w {tmp}, [{voice}, #{on:#x}]; cbnz {tmp}, done; str.w r1, [{voice}, #{on:#x}]; "
             f"mov.w {tmp}, #0x3f800000; str.w {tmp}, [{voice}, #{val:#x}]; str.w {tmp}, [{voice}, #{val + 4:#x}]; "
             f"done: b.w #{nxt:#x}; other: b.w #{nxt - 2:#x}")
@@ -1133,14 +1235,16 @@ def fmenv_connect(img_base, S, patch, tramp):
     if img_base[S.WT_VOICE_ALLOC - BASE:S.WT_VOICE_ALLOC - BASE + 4] != asm("movw r2, #0xb88", S.WT_VOICE_ALLOC) or end != 0xBA0:
         fail("the Wavetable voice is not allocated as 0xB88 B (its slack 0xB88..0xBA0 is FM Env's)")
     o1 = S.WT_VOICE_OSC1
-    if img_base[o1 - BASE:o1 - BASE + 4] != asm(f"addw r7, r4, #{FMENV_OSC1_AT:#x}", o1) or \
-            img_base[o1 + 0x18 - BASE:o1 + 0x1C - BASE] != asm(f"strd r7, r6, [r4, #{FMENV_OSC1_PTR:#x}]", o1 + 0x18):
-        fail(f"WT_ROOT_CTOR does not place OSC1 at voice + {FMENV_OSC1_AT:#x} (the gate's test)")
+    if img_base[o1 - BASE:o1 - BASE + 4] != asm(f"addw r7, r4, #{S.VOICE_WT1:#x}", o1) or \
+            img_base[o1 + 0x18 - BASE:o1 + 0x1C - BASE] != asm(f"strd r7, r6, [r4, #{S.VOICE_OSC1_PTR:#x}]", o1 + 0x18):
+        fail(f"WT_ROOT_CTOR does not place OSC1 at voice + {S.VOICE_WT1:#x} (the gate's test)")
     bodies = {}
     for tbh, n, pad, padn, nxt, voice, tmp, first, name in (
-            ("FMENV_IDX_TBH", 6, "FMENV_IDX_PAD", 28, "FMENV_IDX_NEXT", "r5", "r3", 1, "idx"),
-            ("FMENV_SUB_TBH", 5, "FMENV_SUB_PAD", 26, "FMENV_SUB_NEXT", "r3", "r2", 2, "sub")):
+            ("FMENV_IDX_TBH", 6, "FMENV_IDX_PAD", 28, "FMENV_IDX_NEXT", SYNTH_W.get("shim.fmenv_idx_voice", "r5"), "r3", 1, "idx"),
+            ("FMENV_SUB_TBH", 5, "FMENV_SUB_PAD", 26, "FMENV_SUB_NEXT", SYNTH_W.get("shim.fmenv_sub_voice", "r3"), "r2", 2, "sub")):
         t, p, x = getattr(S, tbh), getattr(S, pad), getattr(S, nxt)
+        if voice == tmp or voice not in ("r3", "r5"):
+            fail(f"{name} path: stock's voice register {voice} is not one the stub / body were measured with (r5 idx, r3 sub)")
         if img_base[x - 2 - BASE:x - BASE] != b"\x00\x21":
             fail(f"{nxt} {x:#x} does not follow stock's movs r1, #0")
         nops = img_base[p - BASE:p - BASE + padn]
@@ -1502,6 +1606,11 @@ def build(base_img, out):
                              "numbers must match m4_step.c:\n  " + "\n  ".join(bad))
         with S.group("step"):
             step_witness.check(base_img, S, SETTINGS.get("doc_read_callers"))
+    global SYNTH_W
+    SYNTH_W = {}
+    if inc("analog"):                                     # P4: the analog code's stock offsets / ids / frame slots, from stock's code
+        with S.group("analog"):
+            SYNTH_W = synth_witness.check(base_img, S, HERE, SETTINGS)
     out.mkdir(parents=True, exist_ok=False)
     img = bytearray(base_img)
     writes = []
@@ -1836,6 +1945,12 @@ def build(base_img, out):
     if synth:
         with S.group(synth_g):
             synth_bytes_ = synth_ui(base_img, img, patch, extend, sources, s4, out, inc)
+    cold_code = sd.pop("dsp_cold_code", b"")
+    if cold_code:                                  # P4 (1.7.1): the cold DSP block at DSP_COLD, the append run's last block
+        if BASE + len(img) > DSP_COLD:
+            raise SystemExit(f"the image ends at {BASE + len(img):#x}, past DSP_COLD {DSP_COLD:#x}")
+        extend((DSP_COLD + len(cold_code) + 3) & ~3, "Analog (P4): extend image with erased (0xFF) flash for the cold DSP block")
+        patch(DSP_COLD, cold_code, blank(DSP_COLD, len(cold_code)), "Analog (P4): M7 DSP code, cold part (event rate; bank 2)")
     if inc("bbox"):
       with S.group("bbox"):
         bl_check = asm(f"bl {S.M4_BL_TARGET:#x}", S.M4_BL_SITE)
@@ -1891,6 +2006,9 @@ def build(base_img, out):
     if synth:                                    # S6a / S6c
         man.update(dsp_symbols={k: hex(v) for k, v in sd.items()}, dsp_code_bytes=dsp_bytes, synth_code_bytes=synth_bytes_,
                    wt_mip=WT_MIP)
+        if SETTINGS.get("dsp"):                    # P4: the split DSP's two parts and window A's slack
+            man.update(dsp_hot_bytes=dsp_bytes, dsp_cold_bytes=len(cold_code), dsp_cold_at=hex(DSP_COLD),
+                       dsp_window_slack=S.M7_DSP_LIMIT - (S.M7_DSP + DSP_TRAMP_BYTES + dsp_bytes))
     if omitted:                                  # S2: groups left out of the image (not only unpatched)
         man["omitted"] = sorted(omitted)
         man["uses"] = {g: sorted(n for n in needs[g] if s.syms.get(n)) for g in sorted(included)}
@@ -1904,8 +2022,9 @@ def build(base_img, out):
             print(f"  {a:#x} {why}")
     print(f"  M7 code {len(code7)} B at {M7_CODE:#x}, trampolines {len(tramps)} B; M4 code {len(code4)} B at {M4_CODE:#x}")
     if synth:
-        print(f"  DSP code {dsp_bytes} B at {S.M7_DSP + DSP_TRAMP_BYTES:#x} (window to {S.M7_DSP_LIMIT:#x}); "
-              f"synth UI {synth_bytes_} B at {SYNTH_CODE:#x}")
+        print(f"  DSP code {dsp_bytes} B at {S.M7_DSP + DSP_TRAMP_BYTES:#x} (window to {S.M7_DSP_LIMIT:#x}"
+              + (f", {S.M7_DSP_LIMIT - (S.M7_DSP + DSP_TRAMP_BYTES + dsp_bytes)} B left; cold {len(cold_code)} B at {DSP_COLD:#x}"
+                 if SETTINGS.get("dsp") else "") + f"); synth UI {synth_bytes_} B at {SYNTH_CODE:#x}")
     pm = proven_max(S.module)
     print(f"  image {len(img):#x} bytes (proven max {pm:#x}" + (f", {pm - len(img)} B left" if pm != PROVEN_MAX_SIZE else "")
           + f"); {len(writes)} writes, reversal to stock verified")
@@ -2255,8 +2374,18 @@ def m7_dsp(base_img, patch, sources, out, inc):
     The Analog trampolines keep r0-r3 and leave the stack arguments alone (slot 18 reads two of them)."""
     lo, hi = S.M7_DSP, S.M7_DSP_LIMIT
     at = lo + DSP_TRAMP_BYTES
-    e = compile_dsp(sources("dsp"), HERE / "dsp" / "dsp.ld", out / "dsp.elf", at, hi)
-    va, code, sd = elf_load(e, at, hi)
+    split = BASE_SETTINGS[S.module].get("dsp")
+    cold, cold_code = None, b""
+    if split:                             # P4 (1.7.1): hot code in window A, cold code at DSP_COLD (bank 2)
+        cold = (DSP_COLD, DSP_COLD_LIMIT)
+        e = compile_dsp(sources("dsp"), HERE / "dsp" / "dsp_split.ld", out / "dsp.elf", at, hi, cold=cold)
+        check_dsp_elf(e, at, hi, cold, split["hot_slack"])
+        (va, code), (cva, cold_code), sd = elf_load_regions(e, ((at, hi), cold))
+        if cva not in (None, DSP_COLD):
+            raise SystemExit(f"DSP cold code placement {cva:#x}, not DSP_COLD {DSP_COLD:#x}")
+    else:
+        e = compile_dsp(sources("dsp"), HERE / "dsp" / "dsp.ld", out / "dsp.elf", at, hi)
+        va, code, sd = elf_load(e, at, hi)
     if va != at or at + len(code) > hi:
         raise SystemExit(f"DSP code placement {va:#x}+{len(code)} outside its window")
     tramps = bytearray()
@@ -2351,6 +2480,7 @@ def m7_dsp(base_img, patch, sources, out, inc):
         with S.group("drums"):
             patch(S.DRUM_RENDER, asm(f"b.w {sd['tramp_render']:#x}", S.DRUM_RENDER), S.orig("DRUM_RENDER"),
                   "Drums: per-voice one-shot render entry (D1) -> dr_render, else stock's")
+    sd["dsp_cold_code"] = cold_code       # P4: placed by build() after the synth UI block (the append run's end)
     return sd, len(code)
 
 
@@ -2381,9 +2511,27 @@ def dr_template_runs():
     return [(DR_PAD_TYPE, pad), (S.TYPE_ONESHOT, [(S.KEY_DR_TRACK, 0)])]
 
 
-def np_template(base_img, stock_n, runs=None):
+def template_form():
+    """P4: how this base's template users hold their entry count (synth_witness.py reads it from stock's code): 'cmp' (1.6.x:
+    cmp.w r3, #n at both bounds, movw r7, #n - 1 the last index) or 'movw' (1.7.1: movw lr, #n at both, tested by cmp r3, lr;
+    mov.w r8, #n - 1 the last index, which the builder uses as the final run's end)."""
+    return BASE_SETTINGS[S.module].get("prop_template_form", "cmp")
+
+
+def template_bounds(n, stock=False):
+    """[(site, instruction)] holding the count n at the three N1 sites; stock=True: as stock encodes them (to check)."""
+    if template_form() == "movw":
+        last = f"mov.w r8, #{n - 1:#x}" if stock else f"movw r8, #{n - 1:#x}"   # ours: 4 B for any count
+        return [("PROP_TEMPLATE_CMP_A", f"movw lr, #{n:#x}"), ("PROP_TEMPLATE_CMP_B", f"movw lr, #{n:#x}"), ("PROP_TEMPLATE_LAST", last)]
+    return [("PROP_TEMPLATE_CMP_A", f"cmp.w r3, #{n:#x}"), ("PROP_TEMPLATE_CMP_B", f"cmp.w r3, #{n:#x}"),
+            ("PROP_TEMPLATE_LAST", f"movw r7, #{n - 1:#x}")]
+
+
+def np_template(base_img, stock_n, runs=None, pad=True):
     """N1: stock's template (stock_n entries at PROP_TEMPLATE) with our keys after its type-6 run, padded with type-0xFF
     entries to the next count both bounds can encode (cmp.w: every multiple of 4 from 0x300 to 0x3FC). -> (bytes, count)
+    P4: pad=False (1.7.1's movw form encodes any count): exactly stock's + ours, no pad entry (an unpatched or a padded last
+    index would end the final run, 1.7.1's insert-plugin type 0x31, early).
     P4-1 (docs/plan-p4-drums.md 3.3 N1): runs = [(type, [(key, default), ..]), ..], each list after that type's run (one
     contiguous run of stock's, none of its keys already there), in the order given; default: the analog keys on type 6."""
     t = S.PROP_TEMPLATE - BASE
@@ -2402,6 +2550,8 @@ def np_template(base_img, stock_n, runs=None):
             raise SystemExit(f"N1: the template's type-{typ:#x} entries are not one run")
         add = [struct.pack("<BBHI", typ, 0, k, d) for k, d in kd]
         new = new[:run[-1] + 1] + add + new[run[-1] + 1:]
+    if not pad:
+        return b"".join(new), len(new)
     n = (len(new) + 3) & ~3
     if not 0x300 <= n <= 0x3FC:
         raise SystemExit(f"N1: {n:#x} entries: no cmp.w encoding")
@@ -2636,8 +2786,7 @@ def synth_ui(base_img, img, patch, extend, sources, s4, out, inc):
     if an:
         with S.group("analog"):
             stock_n = BASE_SETTINGS[S.module]["prop_template_n"]
-            for site, src in (("PROP_TEMPLATE_CMP_A", f"cmp.w r3, #{stock_n:#x}"), ("PROP_TEMPLATE_CMP_B", f"cmp.w r3, #{stock_n:#x}"),
-                              ("PROP_TEMPLATE_LAST", f"movw r7, #{stock_n - 1:#x}")):
+            for site, src in template_bounds(stock_n, stock=True):
                 if asm(src, getattr(S, site)) != S.orig(site):
                     raise SystemExit(f"N1: {site} is not stock's '{src}'")
             for site in ("PROP_TEMPLATE_LIT_A", "PROP_TEMPLATE_LIT_B"):
@@ -2649,7 +2798,7 @@ def synth_ui(base_img, img, patch, extend, sources, s4, out, inc):
                 if "drums" not in DISABLED:
                     with S.group("drums"):
                         runs += dr_template_runs()
-            tpl_data, tpl_n = np_template(base_img, stock_n, runs or None)
+            tpl_data, tpl_n = np_template(base_img, stock_n, runs or None, pad=template_form() == "cmp")
             end = tpl_at + len(tpl_data)
             mx_at = (end + 3) & ~3                               # X1: the destination table after the template
             mx_data, mx_n = mx_dest_table(base_img, mx_at)
@@ -2682,8 +2831,11 @@ def synth_ui(base_img, img, patch, extend, sources, s4, out, inc):
                 n2 = block(f"push {{r4, lr}}; bl {S.REG_BUILD:#x}; mov r4, r0; bl {ss['np_keys']:#x}; mov r0, r4; pop {{r4, pc}}",
                            {S.REG_BUILD, ss["np_keys"]}, "Analog registry build")
             # T1 / B1' (BE4.40 identity): reached by stock's bl, so sp is still the caller's: the row's handle from its frame
-            t1 = block(f"ldr.w r2, [sp, #0x32c]; b.w {ss['an_pane_title']:#x}", {ss["an_pane_title"]}, "Analog pane title")
-            b1 = block(f"ldr r2, [sp, #0x20]; b.w {ss['an_browse']:#x}", {ss["an_browse"]}, "Analog double-tap 0x3F")
+            # (P4: the frame slots are read from stock's code by synth_witness.py: 0x32C / 0x20 on 1.6.8 and 1.7.1)
+            t1 = block(f"ldr.w r2, [sp, #{SYNTH_W['shim.pane_title_frame']:#x}]; b.w {ss['an_pane_title']:#x}", {ss["an_pane_title"]},
+                       "Analog pane title")
+            b1 = block(f"ldr r2, [sp, #{SYNTH_W['shim.browse_frame']:#x}]; b.w {ss['an_browse']:#x}", {ss["an_browse"]},
+                       "Analog double-tap 0x3F")
             # X3: PR_DEST_LIST's type match (reached by bl, so the builder's frame is at sp + 24 after the push): r0 the frame,
             # r1 = r4 the enumerator index, r2 = r8 the child's type, r3 = sb the track handle's address; r1-r3, ip kept
             pr = block(f"push.w {{r1, r2, r3, r12, lr}}; sub sp, #4; add r0, sp, #24; mov r1, r4; mov r2, r8; mov r3, sb; "
@@ -2728,8 +2880,7 @@ def synth_ui(base_img, img, patch, extend, sources, s4, out, inc):
                   + (", P4-1's drum keys after the type-1 and type-0x0E runs)" if dr else ")"))
             for site in ("PROP_TEMPLATE_LIT_A", "PROP_TEMPLATE_LIT_B"):
                 patch(getattr(S, site), struct.pack("<I", tpl_at), S.orig(site), f"{np_why} N1 template literal ({site})")
-            for site, src in (("PROP_TEMPLATE_CMP_A", f"cmp.w r3, #{tpl_n:#x}"), ("PROP_TEMPLATE_CMP_B", f"cmp.w r3, #{tpl_n:#x}"),
-                              ("PROP_TEMPLATE_LAST", f"movw r7, #{tpl_n - 1:#x}")):
+            for site, src in template_bounds(tpl_n):
                 c = asm(src, getattr(S, site))
                 if len(c) != 4:
                     raise SystemExit(f"N1: '{src}' is not one 4-byte instruction")
