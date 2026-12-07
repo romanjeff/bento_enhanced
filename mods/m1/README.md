@@ -335,7 +335,7 @@ Tool gotchas it guards against:
 The synth area (32 KB of SDRAM below the Region, `0xC5FF4000`) is described in `synth_shared.h` and in
 `docs/plan-synths-168.md` section 4.
 
-### On 1.7.1 (P0, 5.00: core + black box + trace; P3, 5.03: + step)
+### On 1.7.1 (P0, 5.00: core + black box + trace; P3, 5.03: + step; P4, 5.04: + analog)
 
 `build.py layout_packed()` (BASE_SETTINGS `layout`); the reasons are in `docs/plan-171-port.md` (P0). Stock 1.7.1 ends at
 `0x081C59B4`; its M7 zero gap starts at `0x080D82D4`. The image may grow to `0x19FE98` (image end `0x081DFE98`,
@@ -345,12 +345,12 @@ bento-playground's proven size on the same hardware revision); `0x081E0000`+ sta
 |---|---|---|---|
 | M7 trampolines | `0x080D8400..0x080D8800` | 1 KB | bank 1 (reachable by poly AT's `bne.w`, +-1 MB); P0: the four trace trampolines (152 B) |
 | CTRL_STARTUP | `0x080D8800..0x080D8900` | 256 B | the clean-start stub (60 B, `strd`); bank 1, because it runs before stock's MPU setup |
-| DSP window A | `0x080D8900..0x080E0000` | 30,464 B | later (P4): the hot DSP |
+| DSP window A | `0x080D8900..0x080E0000` | 30,464 B | P4: the DSP trampolines (0x140) and the hot DSP (28,692 B; 1,452 B left; 0x100 aligned, ends at the M7 image's end) |
 | M7 code | `0x081C5A00..0x081C9E00` | 17 KB | `m7.elf`, first block of the append run in flash bank 2 (2,990 B in P0) |
 | CTRL_INPUT | `0x081C9E00..0x081CA000` | 512 B | the hold shortcuts' input hook (later) |
 | COND_UI, M4_CODE | `0x081CA000`, `0x081CA100..0x081CF900` | 256 B, 22 KB | probability helpers (later); the black box (19,228 B in P0) |
 | HOLD, CTRL, STEP, M4_POLY, SYNTH_UI, SYNTH | `0x081CF900..0x081DBD00` | | fixed slots for P2..P4 |
-| DSP cold | `0x081DBD00..0x081DFE98` | 16,792 B | the rest, up to the ceiling |
+| DSP cold | `0x081DBD00..0x081DFE98` | 16,792 B | P4: the cold DSP (4,372 B: `build.DSP_COLD_FUNCS`, event-rate code); the image ends `0x081DCE14` (12,420 B under the ceiling) |
 
 RAM: stock 1.7.1's M7 stack moved up into 1.6.8's slice, so the build moves it down 0xF40 (all twelve literals, all or
 none: `m7_stack_move`): heap `0x24020AA8..0x24049B48` (3,904 B less than stock), stack `0x24049B48..0x2404DB48` (16 KB),
@@ -369,6 +369,18 @@ named Plugins is still a project) leave the project's load state alone (`BE_DOC_
 code's allocations (strike state, Note Mod / modulation settings, the curve pool) run with interrupts masked like the
 black box's (`BE_ALLOC_ATOMIC`, m4_step.c `bump_take`), and drum slots 5-8 are bound only while each is empty or holds
 one of our keys (`BE_DRUM_SLOT_BACKOFF`; the piano slots already backed off).
+
+Analog on 1.7.1 (P4, 5.04): the whole BE4.21-4.46 Wavetable synth engine (Analog / VA oscillators, native properties Type /
+Shape / Sync / Glide / Sub FM / FM 1>2 / FM Atk / FM Dec, chunked and mixed sync, Shape modulation, FM on Wavetable
+oscillators, FM Env 1 / 2 as Mod Matrix sources, Sub FM / FM 1>2 as destinations, the piano-roll destination list, the
+pane identity / titles / hints). Every stock offset, frame slot, event id and template bound the analog code names is a
+table entry (analog.cpp's oscillator / sub / parameter fields too: `S_OSC_*`, `S_SUB_*`, `S_PARAM_*`, the BE4.46 literals on
+1.6.8) and `synth_witness.py` reads each back from stock's code at every analog build (both bases). 1.7.1 differences the
+build handles: the property template has 0x321 entries and its users hold the count in `movw lr` / `mov.w r8` (patched to
+0x329 / 0x328, no pad entry: the last run is the insert plugin's, which a stale last index would cut by 8), the synth view's
+fields +0x40, UI ids +2 (`S_EV_ROW_REFRESH` 0xC5: m4_synth.c's 0xC3 is a no-op on 1.7.1), the Mod Matrix view +0x58. The DSP is
+split (`dsp/dsp_split.ld`): window A holds the per-sample / per-block code, the cold block in bank 2 the event-rate code
+(`check_dsp_elf` refuses a per-sample function there). drums stays left out.
 
 ## Not yet
 

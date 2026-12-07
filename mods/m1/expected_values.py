@@ -508,6 +508,7 @@ STOCK_171 = dict(
     MXV_SRC_N=0x8aca6,
     MXV_SRC_LIST=0x8ad20,
     EV_MX_ROUTE=0xd3,
+    KEY_MX_FIRST=0x16F,           # P4 (tests): emulated REG_BUILD 'Source 1' type 4 (= 1.6.8's 0x16F)
     INST_CELL=0x887c,
     INST_FILE=0x8884,
     INST_KEYS=0x70fc,

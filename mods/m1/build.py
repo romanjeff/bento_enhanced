@@ -1030,7 +1030,7 @@ def check_dsp_assumptions(img, S):
         # P4 (1.7.1, packed layout D2): window A sits right above our bank-1 slots (the trampolines, then the clean-start
         # stub's 0x100 B) and ends where the M7 image does (the disk-mode image starts at M7_IMAGE_END; never above it);
         # dsp["align"]-aligned, not 4 KB. Our slots below it are not stock's: the zero check below covers the base bytes.
-        L = globals()                              # this base's layout (use_base), not re-read under the synth group
+        L = layout(getattr(S, "_b", S))           # this base's layout (the untracked table: not a synth-group read)
         if lo != L["CTRL_STARTUP_LIMIT"] or lo % dsp["align"] or hi != M7_IMAGE_END or not lo < hi:
             fail(f"{lo:#x}..{hi:#x} is not the window from the clean-start slot's end {L['CTRL_STARTUP_LIMIT']:#x} "
                  f"({dsp['align']:#x} aligned) to the M7 image's end {M7_IMAGE_END:#x}")

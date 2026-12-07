@@ -717,7 +717,8 @@ class BuildRefusal(unittest.TestCase):
     # P1 (2026-12-06): + poly_cap and poly_at (live External poly AT; their entries reviewed 2026-12-06).
     # P2 (2026-12-07): + cond_engine, retrig (M7) and cond_ui (the probability-editor clamps); step stays out.
     # P3 (2026-12-07): + step (per-step UI, strike velocity, curves sidecar; its view fields named and witnessed).
-    P0_GROUPS = {"bbox", "trace", "poly_cap", "poly_at", "cond_engine", "retrig", "cond_ui", "step"}
+    # P4 (2026-12-07): + analog (the Wavetable synth engine; its entries reviewed, synth_witness.py); drums stays left out.
+    P0_GROUPS = {"bbox", "trace", "poly_cap", "poly_at", "cond_engine", "retrig", "cond_ui", "step", "analog"}
 
     def black_box_alone_on_171(self):
         groups = {g for g, _ in self.b.PATCH_GROUPS}

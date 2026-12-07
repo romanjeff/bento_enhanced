@@ -26,7 +26,10 @@ from unicorn.arm_const import UC_ARM_REG_PC, UC_ARM_REG_SP, UC_ARM_REG_R0, UC_AR
 
 S, SYM4, SYM7, D2, w32, r32 = T.S, T.SYM4, T.SYM7, T.D2, T.w32, T.r32
 INTERNAL = (S.RAMCHK_AXI, S.D2_SLICE_END)            # all of our internal RAM on 1.6.8 (AXI: RAMCHK axi, slice, top)
-REGION, REGION_USED = S.REGION, 0x2440                # the Region struct (m7_polyat.c: note0_on ends at +0x2440)
+REGION = S.REGION
+# the Region struct (m7_polyat.c): note0_on ends at +0x2440; without the note-0 lines (note0 left out: 1.6.1, 1.7.1) at nmod's
+# end, +0x23F8 = 9208 (test_polyat; P4: first seen here on 1.7.1, whose analog build now takes and zeroes the Region)
+REGION_USED = 0x2440 if "note0" not in T.OMITTED else 9208
 SYNTH, SYNTH_BYTES = S.EXT_POOL_END - 0xC000, 0x8000  # synth_shared.h SYNTH_AREA, SYNTH_BYTES
 UI = (0xC6000000, 0xC6200000)                         # the harness's UI allocator (FatFsRig)  # addr-ok: harness
 POOL_LEFT0 = 3405824                                  # stock's ext pool at startup (test_diag emu)
@@ -469,7 +472,7 @@ class LazyTake(unittest.TestCase):
         b.u.mem_write(q + 0x600, bytes(4))
         b.u.mem_write(ev, struct.pack("<6I", 0x5B, 0, 1, 2, 60, 100))
         b.run(SYM7["h_note"], q, ev, tr)
-        size = REGION_USED if "note0" not in T.OMITTED else 9208     # sizeof(Region) without the note-0 line (test_polyat)
+        size = REGION_USED                                           # sizeof(Region) (without the note-0 line: test_polyat)
         region = bytes(b.u.mem_read(REGION, size))
         self.assertNotIn(b"\xa5\xa5\xa5\xa5", region, "taken and zeroed at the first note")
         self.assertEqual(r32(b.u, q + 0x600), 1, "the note went out")

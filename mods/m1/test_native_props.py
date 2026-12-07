@@ -54,6 +54,19 @@ REF441 = Path(os.environ.get("BE_REF441", str(Path.home() / "bento" / "out" / "m
 REF442 = Path(os.environ.get("BE_REF442", str(Path.home() / "bento" / "out" / "m1-be442")))   # BE4.42 (BE4.43: no envelope)
 REF446 = Path(os.environ.get("BE_REF446", str(Path.home() / "bento" / "out" / "m1-be446")))   # v4.46 (the release; the drums' rollback since the v4.46 merge)
 del sys.argv[1:4]
+
+
+def this_base(ref):
+    """P4: a reference build replays here only if it is a build of this test's base (its manifest's base_sha256): the
+    harness uses this base's table for every stock address. Another base's reference becomes a missing one (the tests
+    that need it skip); CrossBase covers a 1.6.8 project on 1.7.1 instead."""
+    m = ref / "manifest.json"
+    ok = m.exists() and json.loads(m.read_text()).get("base_sha256") == S.sha256
+    return ref if ok or not m.exists() else ref / f"(a build of another base, not {S.label})"
+
+
+XBASE = REF446                     # CrossBase's 1.6.8 build (v4.46, BE_REF446): a project it saves opens on 1.7.1
+REF440, REF441, REF442, REF446 = (this_base(x) for x in (REF440, REF441, REF442, REF446))
 SYM = {k[6:]: int(v, 16) for k, v in MAN.get("m4_symbols", {}).items() if k.startswith("synth.")}
 BUILT = "analog" not in MAN.get("omitted", []) and "np_keys" in SYM
 DISABLED = BUILT and "analog" in MAN.get("disabled", [])
@@ -68,6 +81,25 @@ DR_TRACK = [(0x1A2, "bento_drumtrack", 0)]
 DR_KEYS = [k for k, _, _ in DR_PAD]
 
 BASE = 0x08040000
+# P4 (1.7.1): what differs per base, typed (1.6.8 as before; 1.7.1 from the P4 review batches B3 / B6 and the implementer's
+# decodes, M): the template's stock count and bound form (no pad entry on 1.7.1's movw form), the Mod Matrix view's row block
+# (+0x58) and selected row (MX_EDIT's first load, not +0x58), the piano view / list fields and its UI stubs (the bl targets at
+# the same offsets of the masked-identical PR_DEST_LIST / PR_LANE_TOGGLE), MX_EDIT, UI_POST, the model's routing-set id
+# (MX_EDIT's movs r3, #0xd3; the model handler's tbh case 0xD2 -> MX_SET_ROUTE). INST_REPLACE is not measured on 1.7.1.
+PB = {"stock_168": dict(TPL_N=0x2FC, TPL_PAD=True, CTX=0x8AC44, MXV_ROWS=0x8AC4D, MXV_KEYS=0x8AC50, MXV_HANDLES=0x8ACCC,
+                        MXV_CC=0x8ADBC, MXV_NAMES=0x8AE04, MXV_SEL=0x86B5C, PR_VIEW_TRACK=0x11CD08, PR_VIEW_LANE=0x125D34,
+                        PR_LIST=0x7E38, PR_LIST_N=0x113BB4, PR_LIST_ENT=0x112FB4, PR_LIST_SEL=0x10EF04,
+                        PR_UI_STUBS=(0x0817D494, 0x0817CCFE, 0x0817C8EC, 0x0813CCF8, 0x0815A048),   # addr-ok: X3
+                        UI_POST_VIEW=0x08171D94, MX_EDIT_FN=0x0814DBF8, INST_REPLACE=0x0813F730,   # addr-ok: S2 tests
+                        INST_REPLACE_STUBS=(0x08133C08, 0x0813E4B8, 0x0813D430), EV_ROUTE=0xD1),   # addr-ok: S2 tests
+      "stock_171": dict(TPL_N=0x321, TPL_PAD=False, CTX=0x8AC9C, MXV_ROWS=0x8ACA5, MXV_KEYS=0x8ACA8, MXV_HANDLES=0x8AD24,
+                        MXV_CC=0x8AE14, MXV_NAMES=0x8AE5C, MXV_SEL=0x2BB0, PR_VIEW_TRACK=0x11CDB8, PR_VIEW_LANE=0x125DE4,
+                        PR_LIST=0x7E78, PR_LIST_N=0x113C24, PR_LIST_ENT=0x113024, PR_LIST_SEL=0x8AF70,
+                        PR_UI_STUBS=(0x08188DE0, 0x081885BC, 0x08188190, 0x0813EAB4, 0x08160F84),   # addr-ok: X3 (P4 B6)
+                        UI_POST_VIEW=0x08178F8C, MX_EDIT_FN=0x08154F40, INST_REPLACE=None,   # addr-ok: S2 tests (P4 B6)
+                        INST_REPLACE_STUBS=None, EV_ROUTE=0xD3)}.get(S.module, {})
+TPL_N, TPL_PAD = PB.get("TPL_N"), PB.get("TPL_PAD")   # stock's template entries; whether ours is padded to a cmp.w count
+EV_ROUTE = PB.get("EV_ROUTE")      # the model's routing set (MX_EDIT, PR_LANE_TOGGLE post it; MX_SET_ROUTE handles it)
 HEAP = 0xC4100000                  # harness heap  # addr-ok: harness
 STRS = 0xC0F00000                  # harness strings and out cells  # addr-ok: harness
 FEED = 0xC0C00000                  # the text DOC_READ hands the parser  # addr-ok: harness
@@ -261,19 +293,23 @@ class Template(unittest.TestCase):
                 a = getattr(S, site)
                 self.assertEqual(IMG[a - BASE:a - BASE + 4], STOCK[a - BASE:a - BASE + 4], f"BE_DISABLE=analog: {site} stock")
             return
-        self.assertEqual(n % 4, 0); self.assertTrue(0x300 <= n <= 0x3FC, "cmp.w can encode the count")
+        if TPL_PAD:
+            self.assertEqual(n % 4, 0); self.assertTrue(0x300 <= n <= 0x3FC, "cmp.w can encode the count")
         for site in ("PROP_TEMPLATE_LIT_A", "PROP_TEMPLATE_LIT_B"):
             self.assertEqual(word(getattr(S, site)), at, site)
-        for site, src in (("PROP_TEMPLATE_CMP_A", f"cmp.w r3, #{n:#x}"), ("PROP_TEMPLATE_CMP_B", f"cmp.w r3, #{n:#x}"),
-                          ("PROP_TEMPLATE_LAST", f"movw r7, #{n - 1:#x}")):
+        bounds = ((("PROP_TEMPLATE_CMP_A", f"cmp.w r3, #{n:#x}"), ("PROP_TEMPLATE_CMP_B", f"cmp.w r3, #{n:#x}"),
+                   ("PROP_TEMPLATE_LAST", f"movw r7, #{n - 1:#x}")) if TPL_PAD else
+                  (("PROP_TEMPLATE_CMP_A", f"movw lr, #{n:#x}"), ("PROP_TEMPLATE_CMP_B", f"movw lr, #{n:#x}"),
+                   ("PROP_TEMPLATE_LAST", f"movw r8, #{n - 1:#x}")))     # P4 (1.7.1): the movw form, the last index in r8
+        for site, src in bounds:
             a = getattr(S, site)
             self.assertEqual(IMG[a - BASE:a - BASE + 4], bytes(KS.asm(src, a)[0]), site)
-        self.assertEqual(IMG[S.PROP_TEMPLATE - BASE:S.PROP_TEMPLATE - BASE + 0x2FC * 8], STOCK[S.PROP_TEMPLATE - BASE:S.PROP_TEMPLATE - BASE + 0x2FC * 8],
+        self.assertEqual(IMG[S.PROP_TEMPLATE - BASE:S.PROP_TEMPLATE - BASE + TPL_N * 8], STOCK[S.PROP_TEMPLATE - BASE:S.PROP_TEMPLATE - BASE + TPL_N * 8],
                          "stock's table stays in place (its end starts a separate key list)")
 
     def test_the_copy_is_stocks_with_ours_after_the_type_6_run(self):
         at, n = SYM["np_template"], SYM["np_template_n"]
-        st = [STOCK[S.PROP_TEMPLATE - BASE + 8 * i:S.PROP_TEMPLATE - BASE + 8 * i + 8] for i in range(0x2FC)]
+        st = [STOCK[S.PROP_TEMPLATE - BASE + 8 * i:S.PROP_TEMPLATE - BASE + 8 * i + 8] for i in range(TPL_N)]
         ours = [IMG[at - BASE + 8 * i:at - BASE + 8 * i + 8] for i in range(n)]
         run = [i for i, e in enumerate(st) if e[0] == 6]
         self.assertEqual([struct.unpack_from("<H", st[i], 2)[0] for i in run], STOCK_T6)
@@ -287,19 +323,22 @@ class Template(unittest.TestCase):
         if DR_TPL and not DISABLED:
             # derived, not a literal (review): a merge that changes the Analog key count moves it (the v4.46 merge did:
             # BE4.43's eight keys, 0x2FC + 8 + 9 = 0x30D -> 0x310, three pad entries; on BE4.41 it was 0x30C, none)
-            keys = 0x2FC + len(OURS) + len(DR_PAD) + len(DR_TRACK)
+            keys = TPL_N + len(OURS) + len(DR_PAD) + len(DR_TRACK)
             self.assertEqual((n, len(pad)), ((keys + 3) & ~3, ((keys + 3) & ~3) - keys), "P4-1, a drums build: 0x2FC + Analog's "
                              "keys + 8 pad keys + 1 track key, padded to a multiple of 4")
         elif not DISABLED:
-            self.assertEqual((n, len(pad)), (0x304, 0), "eight keys: 0x2FC + 8 = 0x304, no pad entry (BE4.43; BE4.42's six "
-                             "had two pads, BE4.41's seven one, BE4.40's four 0x300)")
+            self.assertEqual((n, len(pad)), (TPL_N + 8, 0), "eight keys: 0x2FC + 8 = 0x304, no pad entry (BE4.43; BE4.42's six "
+                             "had two pads, BE4.41's seven one, BE4.40's four 0x300; P4 1.7.1: 0x321 + 8 = 0x329, the movw form)")
+            if not TPL_PAD:                         # P4 (1.7.1): the last run (type 0x31, the insert plugin's 35) stays whole
+                last = [i for i, e in enumerate(want) if e[0] == want[-1][0]]
+                self.assertEqual((want[-1][0], len(last), last[-1]), (0x31, 35, n - 1), "the insert plugin's run ends the copy")
 
     @unittest.skipUnless(HAVE, "BE_DISABLE=analog: the template is stock's")
     def test_every_object_gets_stocks_keys_and_type_6_ours_too(self):
         """CHILD_CREATE of every type the template has (under a Wavetable track) and the top-level tracks: the arrays are
         stock's key for key, kind and default, and the type-6 objects have ours appended with their defaults."""
         a, b = Rig(), Rig(img=STOCK, wrap=False)
-        types = sorted({STOCK[S.PROP_TEMPLATE - BASE + 8 * i] for i in range(0x2FC)})
+        types = sorted({STOCK[S.PROP_TEMPLATE - BASE + 8 * i] for i in range(TPL_N)})
         for r in (a, b):
             r.parent = r.create(r.live, S.TYPE_WAVETABLE)
         for t in types:
@@ -524,6 +563,8 @@ class Project(unittest.TestCase):
         if not img.exists():
             self.skipTest(f"no BE4.22 kit at {KIT422}")
         man = json.loads((KIT422 / "manifest.json").read_text())
+        if man.get("base_sha256") != S.sha256:
+            self.skipTest(f"the BE4.22 kit is a build of another base, not {S.label} (CrossBase: a 1.6.8 project on 1.7.1)")
         self.assertEqual(man["version"], "4.22")
         sym = {k[6:]: int(v, 16) for k, v in man["m4_symbols"].items() if k.startswith("synth.")}
         r = Rig(img=img.read_bytes(), wrap=False)
@@ -762,7 +803,7 @@ class Hazard(unittest.TestCase):
         npad = [IMG[at - BASE + 8 * i] for i in range(n)].count(PAD)
         if not npad:
             self.assertIsNone(x, "BE4.43: no pad entry, so no object (BE4.41 / BE4.42: one made, the hazard this class guarded)")
-            self.assertEqual(n, 0x304)
+            self.assertEqual(n, TPL_N + 8)
             return
         # P4-1 on BE4.43's eight keys (the v4.46 merge): only a drums build has pad entries (0x30D -> 0x310, three). A known
         # open item, not a fix: docs/plan-p4-drums.md P4-D13 must close it before BE4.50 (merge review)
@@ -776,9 +817,11 @@ class Hazard(unittest.TestCase):
         table {u32 type, name, label} (its address the literal at +0x38). Each name, run through CELL_TYPE_OF itself, gives
         its entry's type (the layout is read right), none is 0xFF, and an unknown or empty name gives 0 (skipped)."""
         r = Rig()
-        tab = r.r32(S.CELL_TYPE_OF + 0x38)
+        # P4: 1.7.1's table has 50 entries (cmp r4, #0x32; type 0x31's name), its literal at +0x44 (M, implementer's decode)
+        lit, n = {"stock_168": (0x38, 48), "stock_171": (0x44, 50)}[S.module]
+        tab = r.r32(S.CELL_TYPE_OF + lit)
         names = {}
-        for i in range(48):
+        for i in range(n):
             ty, nm = struct.unpack("<II", bytes(r.u.mem_read(tab + 12 * i, 8)))
             self.assertTrue(nm, f"entry {i} has a name")
             names[r.e.text(nm, 32)] = ty
@@ -840,7 +883,7 @@ class DefaultImage(unittest.TestCase):
 
 
 # ---- BE4.45 X1 (docs/plan-fm-targets.md): Sub FM / FM 1>2 as Mod Matrix destinations (M4: the table, rows, names, routings)
-REF444 = Path(os.environ.get("BE_REF444", str(Path.home() / "bento" / "out" / "be444w4f")))   # BE4.44 (the rollback)
+REF444 = this_base(Path(os.environ.get("BE_REF444", str(Path.home() / "bento" / "out" / "be444w4f"))))   # BE4.44 (the rollback)
 SUBFM, FM12 = 0x18B, 0x132
 LFO1 = 1                           # stock's source id 1 = LFO 1 (token "lfo1")
 # the Wavetable track's destinations, typed from stock's table (tab.py: (type, instance, key)), ours marked
@@ -851,7 +894,9 @@ OUR_DEST = STOCK_DEST[:3] + [(6, 0, SUBFM)] + STOCK_DEST[3:6] + [(6, 1, FM12), (
 STOCK_NAMES_T6 = ["WT1: Pitch", "WT1: Level", "WT1: Position", "WT2: Pitch", "WT2: Level", "WT2: Position"]
 OUR_NAMES_T6 = ["OSC1: Pitch", "OSC1: Level", "OSC1: Position", "OSC1: Sub FM",
                 "OSC2: Pitch", "OSC2: Level", "OSC2: Position", "OSC2: FM 1>2", "OSC2: Sub FM"]
-MXV_ROWS, MXV_KEYS, MXV_HANDLES, MXV_CC, MXV_NAMES = 0x8AC4D, 0x8AC50, 0x8ACCC, 0x8ADBC, 0x8AE04   # the Mod Matrix view's rows
+MXV_ROWS, MXV_KEYS, MXV_HANDLES, MXV_CC, MXV_NAMES = (PB.get(k) for k in ("MXV_ROWS", "MXV_KEYS", "MXV_HANDLES", "MXV_CC",
+                                                                         "MXV_NAMES"))   # the Mod Matrix view's rows
+MXV_CTX = PB.get("CTX")            # the view's context (the track's handle; MX_BUILD's addw #0xc44 / #0xc9c)
 
 
 def dest_entries(img, at, n):
@@ -861,16 +906,16 @@ def dest_entries(img, at, n):
 def mx_rows(r, track):
     """Stock's row filler MX_WT_ROWS on a fresh view for this track: [(key, handle, CC byte, name)]."""
     view = r.buf(0x8C000)
-    r.w32(view + 0x8AC44, r.handle(track))
+    r.w32(view + MXV_CTX, r.handle(track))
     r.call(S.MX_WT_ROWS, view)
     n = r.u.mem_read(view + MXV_ROWS, 1)[0]
     return [(struct.unpack("<H", r.u.mem_read(view + MXV_KEYS + 2 * i, 2))[0], r.r32(view + MXV_HANDLES + 4 * i),
              r.u.mem_read(view + MXV_CC + i, 1)[0], r.e.text(view + MXV_NAMES + 16 * i, 16)) for i in range(n)]
 
 
-PR_VIEW_TRACK, PR_VIEW_LANE = 0x11CD08, 0x125D34      # the piano view: its track's handle, its lane (0..3: seq1..seq4)  # addr-ok: X3
-PR_LIST, PR_LIST_N, PR_LIST_ENT, PR_LIST_SEL = 0x7E38, 0x113BB4, 0x112FB4, 0x10EF04   # its list: count, entries (0x30), sel
-PR_UI_STUBS = (0x0817D494, 0x0817CCFE, 0x0817C8EC, 0x0813CCF8, 0x0815A048)   # the list's finish / redraws (UI)  # addr-ok: X3
+PR_VIEW_TRACK, PR_VIEW_LANE = PB.get("PR_VIEW_TRACK"), PB.get("PR_VIEW_LANE")   # the piano view: its track's handle, its lane
+PR_LIST, PR_LIST_N, PR_LIST_ENT, PR_LIST_SEL = (PB.get(k) for k in ("PR_LIST", "PR_LIST_N", "PR_LIST_ENT", "PR_LIST_SEL"))
+PR_UI_STUBS = PB.get("PR_UI_STUBS")   # the list's finish / redraws (UI)
 SEQ1 = 9                           # stock's source ids 9..12: seq1..seq4, the piano roll's lanes (lane + 9)
 
 
@@ -946,7 +991,7 @@ def routes(r, o):
 
 def set_route(r, h, key, src, slot, amount):
     """The model's 0xD1, as MX_EDIT posts it (0x0814DCB4..EE): {0xD1, handle, key | 1 << 16, source | slot << 16, amount}."""
-    r.u.mem_write(EV, struct.pack("<HHIIIi", 0xD1, 0, h, key | 1 << 16, src | slot << 16, amount))
+    r.u.mem_write(EV, struct.pack("<HHIIIi", EV_ROUTE, 0, h, key | 1 << 16, src | slot << 16, amount))
     r.call(S.MX_SET_ROUTE, S.MODEL, EV)
 
 
@@ -1017,7 +1062,7 @@ class FmTargets(unittest.TestCase):
         from unicorn import UC_HOOK_MEM_READ
         r = Rig(); t, w1, w2 = r.wavetable()
         view = r.buf(0x120000)
-        r.w32(view + 0x11CD08, r.handle(t))
+        r.w32(view + PR_VIEW_TRACK, r.handle(t))          # DEST_NAME's track handle (the piano view's field)
         at = SYM["mx_dest"]
         seen = []
         r.u.hook_add(UC_HOOK_MEM_READ, lambda uc, acc, a, sz, v, _: seen.append(a), begin=at, end=at + 26 * 24 - 1)
@@ -1096,7 +1141,7 @@ class FmTargets(unittest.TestCase):
         for lane, role, key, inst in self.LANES:
             evs, posts = p.toggle(lane, role, key, 1000)
             self.assertEqual([struct.unpack("<H2xIHHHHi", e) for e in evs],
-                             [(0xD1, r.handle(osc[role]), key, 0, SEQ1 + lane, 0, 1000)], f"lane {lane}: the 0xD1")
+                             [(EV_ROUTE, r.handle(osc[role]), key, 0, SEQ1 + lane, 0, 1000)], f"lane {lane}: the 0xD1")
             self.assertIn((key, SEQ1 + lane, 0, 1000), routes(r, osc[role]))
             self.assertEqual(posts, [(r.handle(t), key, 0, SEQ1 + lane, 1000, inst)], f"lane {lane}: the 0x3F")
             l = p.dests(lane)
@@ -1120,7 +1165,7 @@ class FmTargets(unittest.TestCase):
         set_route(r, r.handle(w1), SUBFM, VEL, 0, 500)
         p = Piano(r, t, self.roles(r, t, w1, w2))
         evs, posts = p.toggle(0, "osc1", SUBFM, 1000)
-        self.assertEqual([struct.unpack("<H2xIHHHHi", e) for e in evs], [(0xD1, r.handle(w1), SUBFM, 0, SEQ1, 1, 1000)])
+        self.assertEqual([struct.unpack("<H2xIHHHHi", e) for e in evs], [(EV_ROUTE, r.handle(w1), SUBFM, 0, SEQ1, 1, 1000)])
         self.assertEqual(posts, [(r.handle(t), SUBFM, 1, SEQ1, 1000, 0)], "the 0x3F: matrix slot 1")
         self.assertEqual(routes(r, w1), sorted([(SUBFM, VEL, 0, 500), (SUBFM, SEQ1, 1, 1000)]))
         l = p.dests(0)
@@ -1284,20 +1329,19 @@ FE_NAMES = {0: "[None]", 1: "Envelope 1", 2: "Envelope 2", 3: "Envelope 3", 4: "
             30: "Macro X", 31: "Macro Y", 32: "Pressure"}
 FE_TYPES = list(range(0x15)) + [0x20, 0xFF]   # every view type the validator / name test (<= 0x13), and past them
 MXV_VIEW = 0x8C000                 # the Mod Matrix view's size the harness gives (its fields up to +0x8AE04 + 60 x 16)
-MXV_SEL = 0x86B5C                  # MX_EDIT / MX_BAR: the selected row (-1 none) (MX_EDIT's first load)
-MXV_ROWS, MXV_KEYS, MXV_HANDLES = 0x8AC4D, 0x8AC50, 0x8ACCC
-UI_POST_VIEW = 0x08171D94          # MX_EDIT's post of the 0xD1 (view, event)  # addr-ok: S2 tests (MX_EDIT's last call)
-INST_REPLACE = 0x0813F730          # stock's instrument replace (model, kind, position)  # addr-ok: S2 tests (plan-drum-synth-track)
-MX_EDIT_FN = 0x0814DBF8            # MX_EDIT (the mx group's entry is a 1.6.8 draft; hand-checked: be446 s2)  # addr-ok: S2 tests
+MXV_SEL = PB.get("MXV_SEL")        # MX_EDIT / MX_BAR: the selected row (-1 none) (MX_EDIT's first load)
+UI_POST_VIEW = PB.get("UI_POST_VIEW")   # MX_EDIT's post of the routing set (view, event) (MX_EDIT's last call)
+INST_REPLACE = PB.get("INST_REPLACE")   # stock's instrument replace (model, kind, position) (plan-drum-synth-track)
+MX_EDIT_FN = PB.get("MX_EDIT_FN")  # MX_EDIT (the mx group's entry is a draft; hand-checked: be446 s2, P4 B6)
 KEY_POSITION = 0x73                # a track's position (instrument replace's key)
 # instrument replace's calls the rig cannot run (each stops the emulation: voices / UI), stubbed: before the old track's
 # destroy, the stop of its handle (0x0813F796); after the new track's children, its two set-ups (0x0813F858, 0x0813F860)
-INST_REPLACE_STUBS = (0x08133C08, 0x0813E4B8, 0x0813D430)  # addr-ok: S2 tests (called by INST_REPLACE)
+INST_REPLACE_STUBS = PB.get("INST_REPLACE_STUBS")   # (called by INST_REPLACE)
 
 
 def fe_view(r, track, kind=None):
     view = r.buf(MXV_VIEW)
-    r.w32(view + 0x8AC44, r.handle(track) if track else 0)
+    r.w32(view + MXV_CTX, r.handle(track) if track else 0)
     r.u.mem_write(view + S.MXV_TYPE, bytes([S.TYPE_WAVETABLE if kind is None else kind]))
     return view
 
@@ -1341,14 +1385,14 @@ def fe_edit(r, view, row, key, value):
         return None
     assert len(posted) == 1
     code, _, hh, k, src, amt = struct.unpack("<HHIIIi", posted[0])
-    assert code == 0xD1 and k >> 16 in (1, 2), posted[0].hex()   # 1 a new routing, 2 an existing one's edit
+    assert code == EV_ROUTE and k >> 16 in (1, 2), posted[0].hex()   # 1 a new routing, 2 an existing one's edit
     return hh, k & 0xFFFF, src & 0xFFFF, src >> 16, amt, k >> 16
 
 
 def fe_post(r, ev):
     """The 0xD1 fe_edit logged, to the model as MX_EDIT posted it."""
     hh, key, src, slot, amt, mode = ev
-    r.u.mem_write(EV, struct.pack("<HHIIIi", 0xD1, 0, hh, key | mode << 16, src | slot << 16, amt))
+    r.u.mem_write(EV, struct.pack("<HHIIIi", EV_ROUTE, 0, hh, key | mode << 16, src | slot << 16, amt))
     r.call(S.MX_SET_ROUTE, S.MODEL, EV)
 
 
@@ -1585,6 +1629,8 @@ class FmEnvMatrix(unittest.TestCase):
         """Risk 4: a track whose type changes (stock's instrument replace, the menu's kinds) is a new object with new children,
         so no routing (and no FM Env one) carries over into a type whose M7 has a real Env 3 / LFO 3; a replace by a
         Wavetable track again (kind 6) gives a clean matrix too."""
+        if INST_REPLACE is None:
+            self.skipTest(f"INST_REPLACE (stock's instrument replace) is not measured on {S.label}")
         for kind in (1, 6):
             r = Rig(); t = self.make(r)
             def ret0(uc, a, sz, _): uc.reg_write(UC_ARM_REG_R0, 0); uc.reg_write(UC_ARM_REG_PC, uc.reg_read(UC_ARM_REG_LR))
@@ -1603,5 +1649,50 @@ class FmEnvMatrix(unittest.TestCase):
             self.assertEqual(left, [], f"kind {kind} (type {r.vtype(now[0]):#x}): no routing")
 
 
+@unittest.skipUnless(HAVE and S.module == "stock_171", "P4: a 1.6.8 project on 1.7.1 (only a 1.7.1 build)")
+class CrossBase(unittest.TestCase):
+    """P4 (1.7.1): a project the v4.46 1.6.8 build saved (XBASE, BE_REF446; written by this suite's own harness run on that
+    build in a child process, BE_DUMP_PROJECT: setup_wt's Analog values on both oscillators, WT1's Position 321) opens here
+    through 1.7.1's own project reader (XML v3 reads v2 files): every value of ours and stock's Position, our keys in the
+    oscillators' property arrays after stock's, and the push after the load sends WT1's to the M7. Then 1.7.1 saves it
+    again and the same values come back (our tokens survive the v3 writer)."""
+    @classmethod
+    def setUpClass(cls):
+        import subprocess, tempfile
+        stock = Path(os.environ.get("BE_STOCK168", str(Path.home() / "bento" / "stock-1.6.8" / "bento1.bin")))
+        if not (XBASE / "bento1.bin").exists() or not stock.exists():
+            raise unittest.SkipTest(f"no 1.6.8 build at {XBASE} (BE_REF446) or stock 1.6.8 image at {stock} (BE_STOCK168)")
+        with tempfile.TemporaryDirectory() as d:
+            out = Path(d) / "project.xml"
+            env = {**os.environ, "BE_DUMP_PROJECT": str(out)}
+            subprocess.run([sys.executable, str(Path(__file__).resolve()), str(stock), str(XBASE)], env=env, check=True,
+                           capture_output=True, timeout=600)
+            cls.text = out.read_text(encoding="latin1")
+
+    def test_a_168_project_opens_with_its_analog_settings(self):
+        self.assertIn('bento_osc_type="1"', self.text, "control: the 1.6.8 build wrote our tokens")
+        r = Rig()
+        st = r.load(self.text)
+        c = r.children(r.wt_tracks(st)[0])
+        self.assertEqual([r.ours(c[0]), r.ours(c[1])], [V1, V2], "every value of ours, both oscillators")
+        self.assertEqual(r.prop(c[0], 0xC9), 321, "stock's Position")
+        self.assertEqual([k for _, k, _ in r.props_of(c[0])], STOCK_T6 + KEYS, "ours after stock's seven")
+        r.call(S.STORE_COPY_ALL, r.live, st)
+        t = r.wt_tracks(r.live)[0]
+        r.props.clear()
+        r.call(S.LOAD_PUSH_ALL, S.MODEL, count=200_000_000)
+        got = [(k, v) for h, k, v, i in r.props if i == 0 and k in KEYS and h == r.handle(t)]
+        self.assertEqual(got, list(zip(KEYS, V1)), "the push sends WT1's to the M7")
+        again = r.save(st)
+        r2 = Rig()
+        c2 = r2.children(r2.wt_tracks(r2.load(again))[0])
+        self.assertEqual([r2.ours(c2[0]), r2.ours(c2[1])], [V1, V2], "saved by 1.7.1 and read back")
+
+
 if __name__ == "__main__":
+    if os.environ.get("BE_DUMP_PROJECT"):          # CrossBase's child: save setup_wt's project with this build, then stop
+        r = Rig()
+        setup_wt(r)
+        Path(os.environ["BE_DUMP_PROJECT"]).write_text(r.save(), encoding="latin1")
+        sys.exit(0)
     unittest.main(argv=[sys.argv[0], "-v"])

@@ -70,7 +70,7 @@ overlap (30/30); their build cuts the M7 heap by 36 KB and runs (evidence for ou
   Device: full regression on SPACED.
   (As built: step merged into P2's line as 5.03, the hold shortcuts and synth pages still out. See "P3 as built".)
 - **P4 synth engine + drums on 1.7.1**, then the black box (lean, last; stock now has ECC counters and plugin crash
-  attribution).
+  attribution). (As built: the analog group as 5.04, drums still left out. See "P4 as built".)
 
 ## P0 as built (2026-12-05: core + black box + trace on 1.7.1; 1.6.x byte-identical)
 Decisions (Claude for Jeff; they override the review designs in evidence/171/p0):
@@ -506,6 +506,126 @@ Open after P3:
   into the Region, which the M4 still does not print (P1: gate the read on a take word when that is wanted).
 - Carry-over from P2: retrig hits send no plugin / instrument note-off; the Region take race; strike() per event in the
   stats-only trace (glitch check on the device once strike velocity is used).
+
+## P4 as built (2026-12-07: analog, the Wavetable synth engine; version 5.04; 1.6.x byte-identical)
+Jeff (2026-12-07): port the whole BE4.21-4.46 Wavetable-track engine (`analog`): Analog / VA oscillators, the native
+properties (Type, Shape, Sync, Glide, Sub FM, FM 1>2, FM Atk / Dec), chunked and mixed sync, Shape modulation, FM on Wavetable
+oscillators (the WT FM reader, mips), FM Env 1 / 2 in the WT Mod Matrix, Sub FM / FM 1>2 as destinations, the piano-roll
+destination list, the pane identity / titles / hints. drums stays `omit_off`; mx, hold, nmod, inta_*, note0 stay out.
+
+Values: seven review batches (B1 M7 engine / kernel / DSP window / synth area; B2 routing; B3 template / keys / objects / XML;
+B4 panes and identity; B5 synth view and encoder slots; B6 Mod Matrix and piano roll; B7 the drum-only entries), each measured
+by a first reviewer and re-measured by a skeptic (no value disagreement; where the skeptic corrected a witness position or
+wording, its text is used). All M on stock 1.7.1 unless marked.
+
+Table (facts_168_171 REVIEWED, P4 block; stock_171.py regenerated; expected_values for all three bases):
+- New names on every base (1.6.8 carries the BE4.46 literals, 1.6.1 has them `absent`, so neither image changes): analog.cpp's
+  stock fields `OSC_*` (detune, octaves, pitch / position / level parameters, smoother, moving, rate divider, position and rate
+  written, reset flag, the kernel's fraction / index / length), `PARAM_ORDER / COUNT / CACHE`, the sub oscillator's `SUB_*`,
+  `VOICE_OSC1_PTR`, `MSG_KEY / VALUE`; m4_synth.c's `OBJ_HANDLE`, `STEP_INDEX`, `TYPE_WT_OSC`, `NODE_CHILD_CAP`,
+  `EV_ROW_REFRESH`; `SUB_VT_SLOT / SUB_RENDER` (witness anchors); the test-side ids `EV_SYN_BUILD`, `EV_ROW_SHOW`,
+  `EV_PANE_TAP`, `EV_SEL_OSC`, `EV_WT_BROWSE`, `EV_MX_ROUTE`.
+- 1.7.1 values that differ from 1.6.8: the synth view +0x40 (`SYNTH_VIEW_KEYS` 0x11CEC, `_SHOWN` 0x2474, `_SHOWN_ROW` 0x11DC8,
+  `_HANDLES` 0x247C, `VIEW_WT_PANE` 0x3590, `VIEW_PANE_TITLE` 0x2A00), `SYNTH_SLOT_STRIDE` 0x470, the Mod Matrix view's row
+  block +0x58 (`MXV_TYPE` 0x8ACA4, `MXV_SRC_N` 0x8ACA6, `MXV_SRC_LIST` 0x8AD20), UI ids +2 (`EV_ROW_REFRESH` 0xC5, `EV_SYN_BUILD`
+  0xAA, `EV_ROW_SHOW` 0xC6, double tap 0x7D / 0xAA / 0x41, `EV_MX_ROUTE` 0xD3), `WT_ROUTE_SHA` (6 literal words to two moved
+  getters), `PR_DEST_LIST_SHA` / `PR_DEST_ENUM_SHA`, and the template bounds (below). Every engine offset, the kernel, the
+  helpers, the keys, `TYPE_WAVETABLE` 0x12, the object / node layout and the frame slots are 1.6.8's.
+- B7's drum-only entries are recorded too (the INST view +0xC0: its three bar widgets grew 0x40 each), for the drums port.
+- Test-side entries measured by the implementer (masked compares vs 1.6.8, first 40-60 instructions): `SYNTH_VIEW_CTOR /
+  EVENT / EV_SLOT`, `DEST_NAME`, `MODEL_CHILD_EDIT`, `MX_SET_ROUTE`, `PANE_TEXT_2 / 4`, `GFX_CACHE_LDR`, `MENU_COUNT`,
+  `PATCH_READ`, `PROJECT_WRITE / READ`, `PROP_PUSH`, `LOAD_PUSH_ALL`, `CELL_TYPE_OF`, `ENGINE_CTOR`, `KEY_MX_FIRST`.
+
+Witnesses (`mods/m1/synth_witness.py`, called by build.py whenever analog is built, on 1.6.8 and 1.7.1; ~0.3 s): derive()
+reads each value from stock's code by an ordered run of instruction shapes inside each function (a moved instruction is found,
+a changed one refuses), and check() refuses a table or C literal that disagrees. WT_OSC_RENDER's field run and its helper
+calls in order (the ABI analog.cpp copies), the kernel area (WT_NOTE_START, the reset's stores all above the Analog area),
+WT_OSC_PROPERTY's switch (none of our keys in its handled range) and its 0xC6 case, PARAM_VALUE / PARAM_CONNECT, the root
+ctor's voice layout and the voice base ctor's sub (with the sub class's vtable), the named allocator's 32 B rounding (the FM
+Env slack), the root vtable's voice count, handle store and sized delete (analog.cpp's `X2_*` literals), SUB_RENDER, SCRATCH_SIZE,
+the FM Env voice register before each tbh; the template's bound form and count at its three sites; PAGE_KEYS_COPY (and the
+page's rows 0 / 1 free slots), the panes from SYNTH_VIEW_TICK, the hint sites, the pane title's frame slot (no sp change up to
+its CONTEXT_GET), the double tap's posts and handle slot, the value-text sites, the encoder slot bind and turn, the widget
+tree, the pane class's flags / redraw bytes, SYNTH_VIEW_NOTIFY's cases by shape, SYNTH_ROW_SHOW and the row bind's bar
+helper, MX_SRC_VALID / MX_SRC_NAME / MX_BUILD's Wavetable case and switch, PR_LANE_TOGGLE's posts, NODE_CLONE's append, the
+object ctor's handle store, and stock's REG_BUILD in emulation (our eight keys empty, KEY_FILENAME a string key). The
+wrappers' frame slots (T1 `[sp, #0x32C]`, B1' `[sp, #0x20]`) and the FM Env stub's voice registers now come from the
+witness instead of build.py literals (same bytes on 1.6.8).
+
+Decisions and findings:
+- **Template bound form (M, the review's main finding).** 1.7.1's template users hold the count in `movw lr, #0x321` (default
+  lookup, array builder) and the last index in `mov.w r8, #0x320`; the drafts pointed at the 2-byte `cmp r3, lr` (a 4-byte
+  patch would have destroyed the `beq` after it). The `PROP_TEMPLATE_CMP_A / _B / _LAST` names now mean "the instruction that
+  holds the count" (BASE_SETTINGS `prop_template_form` "movw"; 1.6.x "cmp"), patched to `movw lr, #0x329` / `movw r8, #0x328`,
+  with no pad entry. The last index must be patched although our keys go into the type-6 run: the template's last run is now
+  type 0x31 (the insert plugin, 35 entries), and a stale 0x320 would cut every insert-plugin object by 8 properties
+  (test_native_props checks the run stays whole).
+- **Row refresh id (M).** m4_synth.c posted a literal 0xC3 to SYNTH_VIEW_NOTIFY; on 1.7.1 0xC3 is a return (the refresh is
+  0xC2 / 0xC5): titles and rows would have gone stale after a Type flip. Now `S_EV_ROW_REFRESH` (stock's own post in
+  MODEL_CHILD_EDIT is 0xC5).
+- **DSP split.** Window A (0x080D8900..0x080E0000, 30,464 B; 0x100 aligned, so check_dsp_assumptions has a per-base rule:
+  from the clean-start slot's end to the M7 image's end, zero in the base, the guard below on base bytes) holds the DSP
+  trampolines and every per-sample / per-block function; `build.DSP_COLD_FUNCS` (an_prop, an_note, x2_connect / clear and
+  their helpers, wt_prop / wt_feed / wt_init / wt_settle, seed, glide_coef, reshape_low, wt_frame_dc, area_ok) link to
+  DSP_COLD in bank 2 (`dsp/dsp_split.ld`; 1.6.x keeps dsp.ld, so its link is unchanged). check_dsp_elf refuses a
+  `DSP_HOT_FUNCS` function in bank 2, an unlisted one there, or less than 1 KB of slack in window A. No DSP code runs before
+  MPU_SETUP (every entry is a vtable slot). an_reshape stays hot; no 32 B kernel alignment (slack kept).
+- **plan() over-approximation (B7).** needs() now preprocesses each source with the omit_off groups' defines (as the build
+  compiles them): analog on 1.7.1 needs no drum entry. No image byte changes; a 1.6.x manifest's `uses` loses 27 drum names.
+- **BE_REGION_UNTAKEN** stays in 1.7.1's m4_flags but is inert with a synth built (m4_diag.c gates the Region read on this
+  boot's take word first); tests follow (test_diag REGION_UNTAKEN only with both synths left out). With analog the M7 now takes
+  the Region and the 32 KB synth area at the first audio block once the M4 is up (m1_region_poll): B1 measured the plugin
+  manager's boot arenas (1,130,432 B) and 2,273,536 B left on the device (P0), so the full take keeps about 1.12 MB over
+  stock's 1 MB check (I until the device line).
+- M7 code 11,408 B (+376), M4 code 19,884 B (+776, slot 22,528: 2,644 B left), trampolines unchanged (472 B).
+
+Build `~/bento/out/m1-p4`: BE5.04, sha256 `191eaad5dbc191f595767fa2ecfe070bf3c684300e1baa03bf0046da4adf7e6c`, image 0x19CE14 B
+(ends 0x081DCE14, 12,420 B under the ceiling 0x081DFE98), 124 writes, reversal verified. DSP hot 28,692 B at 0x080D8A40
+(window A 1,452 B left), cold 4,372 B at 0x081DBD00; synth UI 17,178 B at 0x081D5900 (m4_synth.c, the 0x329-entry template,
+the 26-entry destination table; the SYNTH slot 0x6400 keeps 8,422 B). Suites (one full run_suites): 18 suites, 929 tests,
+120 skipped, 0 failures (test-results-20261207-130118). `tools/test_build_identity.py`: all five 1.6.x images identical. The
+changed suites also pass on the 1.6.8 default build (8 suites, 543 tests).
+
+Tests: test_analog SynthWitness (this base passes with the table's values; one mutant per field family refused with its own
+message: M7 fields, the kernel area, the property switch, PARAM_CACHE, the voice layout, SUB_*, BUF_CAPACITY, ROOT_HANDLE, the
+C literals X2_ROOT_BYTES / the voice count / the pool rounding, the template bound, the panes, MXV_TYPE, the route id, the
+browse handle slot, WIDGET_HIDDEN, SYNTH_VIEW_KEYS, NODE_CHILD_CAP, the notify table; the wrappers' frame slot and the FM Env
+register follow a mutant), PackedWindow (the window / cold block / slack, check_dsp_assumptions' and check_dsp_elf's
+refusals, the trampolines' bl into bank 2), CrossBase (X2Identity's eight cases rendered on the 1.6.8 v4.46 build in a child
+process: every output sample and the FM stats identical, the same instruction counts); test_native_props CrossBase (a project
+the 1.6.8 v4.46 build saves opens through 1.7.1's reader with every Analog value, pushes them to the M7, and survives a 1.7.1
+save); test_keys SynthKeys on 1.7.1 (registry, immediates with the one decoded non-key `cmp.w r2, #0x1c0` at 0x08108C74, the
+key-range parity with 1.6.8); the per-base values typed in test_synth_ui / test_native_props / test_analog OD7 (1.7.1 engine
+0x164E0, flag table +0x952B x 0x21A). The 1.6.8 reference-build replays (P3Identity, X2Identity, the BE4.40..4.42 project
+tests) skip on 1.7.1 (another base's image).
+
+CPU (instructions per voice-block, 128 frames, oscillators at 2N = 256, M from test_analog on 1.7.1; identical to 1.6.8,
+CrossBase; cycles I = instructions x device CPI 1.6 typical / 1.9 peak; the plugin budget is 500 cycles / sample = 64,000 a
+block, one 128-frame block is 1,277,952 cycles):
+| Voice | instr / block | instr / sample | cycles / sample | of a plugin budget | of the block |
+|---|---|---|---|---|---|
+| stock Wavetable voice (no FM) | 14,166 | 111 | 177 .. 210 | 0.35 .. 0.42 | 1.8 .. 2.1 % |
+| Analog full FM (both oscillators) | 28,964 | 226 | 362 .. 430 | 0.72 .. 0.86 | 3.6 .. 4.3 % |
+| Wavetable full FM, Position every block | 34,439 | 269 | 430 .. 511 | 0.86 .. 1.02 | 4.3 .. 5.1 % |
+| heaviest steady (FM Env on two depths + OSC2 Sub FM, 12 slots) | 37,566 | 293 | 470 .. 558 | 0.94 .. 1.12 | 4.7 .. 5.6 % |
+| an envelope's first block (worst) | 44,777 | 350 | 560 .. 665 | 1.12 .. 1.33 | 5.6 .. 6.7 % |
+Combined (I): a 4-voice Analog FM chord at the heaviest steady cost is about 19..22 % of the block; each track with an insert
+plugin at its full budget adds 5 %; a 10-voice Wavetable track at that cost is 47..56 %. Stock times each plugin's process()
+alone, so our synth never trips a plugin's 4-block cutoff, but the sum can miss the audio deadline: the device checklist puts
+stock's PASS_TIMER / Plugins tab next to our ANALOG avg / peak line. Bank-2 cold code adds cycles only (event rate; I < 0.1 %).
+
+Open after P4 (device):
+- Flash 5.04: an Analog patch on a Wavetable track (Type, Shape, Sync, Glide, Sub FM, FM 1>2, FM Atk / Dec on the encoders; the
+  pane titles OSC1 / OSC2, the Shape dial, no WAV browser from a double tap on an Analog pane, the 1.7.1 hint on a Wavetable
+  one); FM Env 1 / 2 in the Mod Matrix and Sub FM / FM 1>2 as destinations, piano-roll lanes on them; save (XML v3), reload, and
+  load a BE4.46 (1.6.8) project. Black box: `ANALOG` keys=1, `M7MEM ext left` about 2,224,384 B after the take, SYNTH_TAKE
+  FULL, FMSTATS fm_skipped 0 (it rises if 1.7.1's render scope ever runs the oscillators at another 2N), the ANALOG avg / peak
+  next to stock's PASS_TIMER with an insert plugin on the same track and a second one.
+- Not measured: 1.7.1's CLUT colours behind C_DIM 0xF3 (cosmetic), that 0x41 opens the WAV browser (B1' suppresses it by
+  call, not id), INST_REPLACE on 1.7.1 (a test-only instrument replace check skips), the cross-base identity with the
+  BE4.40 / BE4.44 reference sets (CrossBase covers X2Identity's cases against v4.46).
+- C literals still typed (each pinned by a sha or a witness, unchanged on both bases): the X3 wrapper's frame (PR_DEST_LIST_SHA),
+  the palette ids, the registry descriptor layout (test_keys), the drum object's type byte +4 (drums only).
 
 ## Plugins
 Prototypes (SDK work copy `bento_mods\plugin SDK\work\`, all pass `mpsdk test`/`build`, each independently reviewed;

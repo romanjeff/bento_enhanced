@@ -60,10 +60,24 @@ STOCK_IMG = Path(sys.argv[1]).read_bytes()
 del sys.argv[1:3]
 HAVE = "analog" not in MAN.get("omitted", []) and "analog" not in MAN.get("disabled", []) and "dsp_symbols" in MAN
 DSP = {k: int(v, 16) for k, v in MAN.get("dsp_symbols", {}).items()}
+# P4 (1.7.1): the split DSP's cold block (DSP_COLD, bank 2: event-rate code, build.DSP_COLD_FUNCS); None on 1.6.x
+COLD = (int(MAN["dsp_cold_at"], 16), int(MAN["dsp_cold_at"], 16) + MAN["dsp_cold_bytes"]) if "dsp_cold_at" in MAN else None
+PACKED = COLD is not None
+
+
+def in_dsp(pc):
+    """pc is in our DSP code: window A, or (P4) the cold block."""
+    return S.M7_DSP <= pc < S.M7_DSP_LIMIT or (COLD is not None and COLD[0] <= pc < COLD[1])
+
+
+def dsp_end(a):
+    """The end of the DSP region a DSP address is in (window A's, or the cold block's)."""
+    return COLD[1] if COLD is not None and COLD[0] <= a < COLD[1] else S.M7_DSP_LIMIT
 # P3 Q1 (6.2): the BE4.40 reference build the identity set is replayed on (its own image and DSP symbols)
 REF = Path(os.environ.get("BE_REF", str(Path.home() / "bento" / "out" / "m1-be440")))
 REF_OK = (REF / "bento1.bin").exists() and (REF / "manifest.json").exists()
 REF_MAN = json.loads((REF / "manifest.json").read_text()) if REF_OK else {}
+REF_OK = REF_OK and REF_MAN.get("base_sha256") == S.sha256        # P4: a reference build replays only on its own base
 REF_IMG = (REF / "bento1.bin").read_bytes() if REF_OK else b""
 REF_DSP = {k: int(v, 16) for k, v in REF_MAN.get("dsp_symbols", {}).items()}
 
@@ -480,6 +494,198 @@ class _Moved:
 
 
 @unittest.skipUnless(HAVE, "no analog group in this image (1.6.1, or left out)")
+class SynthWitness(unittest.TestCase):
+    """P4 (docs/plan-171-port.md "P4 as built"): synth_witness.py reads every stock offset / id / frame slot / template bound
+    the analog code names back from stock's code and the build refuses a table (or C literal) that disagrees. Here: this base
+    passes with the table's values, and each mutant of the stock image (one instruction re-encoded with another field, frame
+    slot, id or register, as a new firmware could) is refused with its own message, or (the wrapper's frame slots and the FM Env
+    voice registers, which build.py takes from the witness rather than the table) moves the value the build would use."""
+    @classmethod
+    def setUpClass(cls):
+        import synth_witness as W
+        cls.W, cls.c = W, W.Code(STOCK_IMG, S.label)
+        cls.settings = build.BASE_SETTINGS[S.module]
+        cls.d = W.check(STOCK_IMG, S, Path(build.HERE), cls.settings)
+
+    def at(self, fn, text, span=0x200, nth=0, before=False):
+        """The address of the nth instruction in [fn, fn + span) (before: in the span ending at fn) whose text is `text` (or
+        starts with it, for a text ending in '*')."""
+        ins = self.c.ins_to(fn, span) if before else self.c.ins(fn, span)
+        hits = [i.address for i in ins if self.c.txt(i) == text or (text.endswith("*") and self.c.txt(i).startswith(text[:-1]))]
+        self.assertGreater(len(hits), nth, f"{text!r} in {fn:#x}")
+        return hits[nth]
+
+    def mutant(self, a, src):
+        img = bytearray(STOCK_IMG)
+        old = self.c.ins(a, 4)[0]
+        new = build.asm(src, a)
+        self.assertEqual(len(new), old.size, f"{src!r} re-encodes {self.c.txt(old)!r} in place")
+        img[a - BASE:a - BASE + len(new)] = new
+        return bytes(img)
+
+    def refused(self, img, want):
+        with self.assertRaises(SystemExit) as cm:
+            self.W.check(img, S, Path(build.HERE), self.settings)
+        self.assertIn(want, str(cm.exception))
+
+    def test_this_base_passes_with_the_tables_values(self):
+        d = self.d
+        for n in ("OSC_KERNEL", "VOICE_WT1", "VOICE_OSC1_PTR", "ROOT_HANDLE", "SYNTH_VIEW_KEYS", "VIEW_WT_PANE", "EV_ROW_REFRESH",
+                  "SYNTH_SLOT_STRIDE", "MXV_TYPE", "MXV_SRC_LIST", "TYPE_WAVETABLE", "EV_MX_ROUTE", "OBJ_HANDLE", "STEP_INDEX"):
+            self.assertEqual(d[n], getattr(S, n), n)
+        self.assertGreaterEqual(len([k for k in d if not k.startswith(("src.", "shim."))]), 70, "every name it reads")
+        self.assertEqual((d["shim.template_form"], d["shim.template_n"]),
+                         (self.settings.get("prop_template_form", "cmp"), self.settings["prop_template_n"]))
+        self.assertEqual((d["shim.pane_title_frame"], d["shim.browse_frame"]), (0x32C, 0x20), "the wrappers' frame slots (M)")
+        self.assertEqual((d["shim.fmenv_idx_voice"], d["shim.fmenv_sub_voice"]), ("r5", "r3"), "the FM Env voice registers (M)")
+        w = lambda a: struct.unpack_from("<I", IMG, a - BASE)[0]
+        t1, b1 = int(MAN["m4_symbols"]["synth.wrap_pane_title"], 16), int(MAN["m4_symbols"]["synth.wrap_browse"], 16)
+        md = Cs(CS_ARCH_ARM, CS_MODE_THUMB | CS_MODE_MCLASS)
+        self.assertEqual(next(md.disasm(IMG[t1 - BASE:t1 - BASE + 4], t1)).op_str, f"r2, [sp, #{d['shim.pane_title_frame']:#x}]")
+        self.assertEqual(next(md.disasm(IMG[b1 - BASE:b1 - BASE + 2], b1)).op_str, f"r2, [sp, #{d['shim.browse_frame']:#x}]")
+
+    def test_m7_field_mutants_are_refused(self):
+        c = self.c
+        cases = [
+            (self.at(S.WT_OSC_RENDER, f"add.w r0, r4, #{S.OSC_KERNEL:#x}"), f"add.w r0, r4, #{S.OSC_KERNEL + 4:#x}", "OSC_KERNEL"),
+            (self.at(S.WT_OSC_RENDER, f"vstr s16, [r4, #{S.OSC_RATE:#x}]"), f"vstr s16, [r4, #{S.OSC_RATE + 4:#x}]", "OSC_RATE"),
+            (self.at(S.WT_OSC_RENDER, f"str r5, [r4, #{S.OSC_POSITION:#x}]"), f"str r5, [r4, #{S.OSC_POSITION + 4:#x}]", "OSC_POSITION"),
+            (self.at(S.WT_OSC_RENDER, "vldr s14, [r4, #4]"), "vldr s14, [r4, #8]", "OSC_OCTAVES"),
+            (self.at(S.WT_NOTE_START, f"ldrb.w r1, [r0, #{S.OSC_RESET_FLAG:#x}]"), f"ldrb.w r1, [r0, #{S.OSC_RESET_FLAG + 1:#x}]", "OSC_RESET_FLAG"),
+            (self.at(S.WT_OSC_PROPERTY, "cmp r3, #8"), "cmp r3, #0xff", "WT_OSC_PROPERTY handles"),
+            (self.at(S.PARAM_VALUE, "vstr s0, [r0, #0x3c]"), "vstr s0, [r0, #0x40]", "PARAM_CACHE"),
+            (S.WT_VOICE_OSC1, "addw r7, r4, #0x7a8", "VOICE_WT1"),
+            (self.at(S.SUB_RENDER, f"add.w r0, r4, #{S.SUB_PW_PARAM:#x}"), f"add.w r0, r4, #{S.SUB_PW_PARAM + 4:#x}", "SUB_PW_PARAM"),
+            (self.at(S.SCRATCH_SIZE, "ldr r3, [r0]"), "ldr r3, [r0, #4]", "BUF_CAPACITY"),
+        ]
+        rs = self.c.ins(self.c.decode_bl(self.at(S.WT_NOTE_START, "bl *")), 0x10)
+        st = next(i.address for i in rs if c.txt(i) == "str.w r3, [r0, #0xc0]")
+        cases.append((st, "str.w r3, [r0, #0xbc]", "inside the Analog area"))
+        slot10 = struct.unpack_from("<I", STOCK_IMG, self.root_vt() + 40 - BASE)[0] & ~1
+        cases.append((slot10, f"str r1, [r0, #{S.ROOT_HANDLE + 4:#x}]", "ROOT_HANDLE"))
+        for a, src, want in cases:
+            with self.subTest(want=want, at=hex(a)):
+                self.refused(self.mutant(a, src), want)
+
+    def root_vt(self):
+        return next(self.c.lit(i) for i in self.c.ins(S.WT_VOICE_ALLOC - 0x20, 0x20) if self.c.txt(i).startswith("ldr r2, [pc"))
+
+    def test_c_literal_mutants_are_refused(self):
+        """The stock constants the DSP keeps as #defines (X2_ROOT_BYTES, X2_VOICES / ROOT_VOICES, the pool's rounding)."""
+        slot1 = struct.unpack_from("<I", STOCK_IMG, self.root_vt() + 4 - BASE)[0] & ~1
+        cases = [(self.at(slot1, "mov.w r1, #0x2f0", 0x20), "mov.w r1, #0x300", "X2_ROOT_BYTES"),
+                 (self.at(S.WT_VOICE_ALLOC - 0x20, "add.w r8, sb, #0x38", 0x20), "add.w r8, sb, #0x3c", "the ctor's loop count")]
+        alloc = self.c.decode_bl(S.WT_VOICE_ALLOC + 0x8)
+        body = next(int(i.op_str[1:], 16) for i in self.c.ins(alloc, 12) if i.mnemonic == "b.w")
+        cases.append((self.at(body, "adds r2, #0x20", 0x20), "adds r2, #0x40", "32 B rounding"))
+        for a, src, want in cases:
+            with self.subTest(want=want):
+                self.refused(self.mutant(a, src), want)
+
+    def test_m4_mutants_are_refused(self):
+        c = self.c
+        n = self.settings["prop_template_n"]
+        form = self.settings.get("prop_template_form", "cmp")
+        cmp_a = (f"movw lr, #{n + 1:#x}" if form == "movw" else f"cmp.w r3, #{n + 4:#x}")
+        cases = [(S.PROP_TEMPLATE_CMP_A, cmp_a, "template bounds disagree"),
+                 (self.at(S.MX_SRC_VALID, "ldrb.w r2, [r0, #*"), f"ldrb.w r2, [r0, #{(S.MXV_TYPE - 0x8A000) + 4:#x}]", "MXV_TYPE"),
+                 (self.at(S.PR_LANE_TOGGLE, f"movs r3, #{S.EV_MX_ROUTE:#x}", 0x180), f"movs r3, #{S.EV_MX_ROUTE + 1:#x}", "route posts"),
+                 (self.at(S.BROWSE_POST_SITE, "str r3, [sp, #0x20]", 0x40, before=True), "str r3, [sp, #0x24]", "handle is not at its event + 4"),
+                 (self.at(S.WIDGET_PAINT_KIDS, "ldrb.w r3, [r4, #0x30]", 0x30), "ldrb.w r3, [r4, #0x34]", "WIDGET_HIDDEN"),
+                 (self.at(S.PAGE_KEYS_COPY - 0x8, "adds r0, #*", 0x8), "adds r0, #0x10", "SYNTH_VIEW_KEYS"),
+                 (self.at(S.NODE_CLONE, "cmp.w r3, #0x244", 0x100), "cmp.w r3, #0x240", "NODE_CHILD_CAP")]
+        tb = self.at(S.SYNTH_VIEW_NOTIFY, "tbb [pc, r3]", 0x30)
+        for a, src, want in cases:
+            with self.subTest(want=want):
+                self.refused(self.mutant(a, src), want)
+        img = bytearray(STOCK_IMG)                       # both panes' positions in the tick moved down 0x40 (the stride kept)
+        for p in (self.at(S.SYNTH_VIEW_TICK, "add.w r0, r4, #0x35*", 0xC0), self.at(S.SYNTH_VIEW_TICK, "add.w r0, r4, #0x38*", 0xC0)):
+            k = int(c.txt(c.ins(p, 4)[0]).split("#")[-1], 0)
+            img[p - BASE:p - BASE + 4] = build.asm(f"add.w r0, r4, #{k - 0x40:#x}", p)
+        self.refused(bytes(img), "VIEW_WT_PANE: stock's code has")
+        lo = next(int(c.txt(i).split("#")[-1], 0) for i in c.ins(S.SYNTH_VIEW_NOTIFY, 0x30) if c.txt(i).startswith("subs r3, #"))
+        img = bytearray(STOCK_IMG)                       # the row refresh id's table entry -> the return case (as 0xC3 on 1.7.1)
+        ret = img[tb + 4 + (S.EV_ROW_REFRESH - 1 - lo) - BASE]   # (the id below it is a return on both bases: 1.6.8 0xC2, 1.7.1 0xC4)
+        img[tb + 4 + (S.EV_ROW_REFRESH - lo) - BASE] = ret
+        self.refused(bytes(img), "SYNTH_VIEW_NOTIFY's cases")
+
+    def test_the_shim_values_follow_stocks_code(self):
+        """The two frame slots the M4 wrappers read and the FM Env stub's voice register come from the witness: a mutant moves
+        them (and a stack change between the title site and its frame slot's next use, or a register the stub was not measured
+        with, refuses)."""
+        a = self.at(S.PANE_TITLE_SITE + 4, f"add r1, sp, #{0x32C:#x}", 0x20)
+        self.assertEqual(self.W.derive(self.mutant(a, "add r1, sp, #0x330"), S, Path(build.HERE))["shim.pane_title_frame"], 0x330)
+        m = self.at(S.PANE_TITLE_SITE + 4, "mov r0, fp", 0x20)
+        self.refused(self.mutant(m, "sub sp, #4"), "sp changes before the CONTEXT_GET")
+        v = self.at(S.FMENV_IDX_TBH - 0x20, "ldr r5, [r3, #4]!", 0x20)
+        self.assertEqual(self.W.derive(self.mutant(v, "ldr r6, [r3, #4]!"), S, Path(build.HERE))["shim.fmenv_idx_voice"], "r6")
+
+
+@unittest.skipUnless(HAVE and PACKED, "the split DSP (1.7.1's packed layout) is not in this image")
+class PackedWindow(unittest.TestCase):
+    """P4 (1.7.1, docs/plan-171-port.md "P4 as built"): window A (bank 1) runs from the clean-start slot's end to the M7 image's
+    end, 0x100 aligned (not 4 KB); the hot DSP ends at least hot_slack below it; the cold DSP is at DSP_COLD in the bank-2
+    run, below the ceiling and 0x081E0000; check_dsp_assumptions and check_dsp_elf refuse each way out of that."""
+    def refused(self, check, want):
+        with self.assertRaises(SystemExit) as cm:
+            check()
+        self.assertIn(want, str(cm.exception))
+
+    def test_this_layout_passes(self):
+        L = build.layout(S)
+        self.assertEqual((S.M7_DSP, S.M7_DSP_LIMIT), (L["CTRL_STARTUP_LIMIT"], build.M7_IMAGE_END))
+        self.assertEqual(COLD[0], L["DSP_COLD"], "the cold block at DSP_COLD")
+        self.assertLessEqual(COLD[1], L["DSP_COLD_LIMIT"]); self.assertLess(L["DSP_COLD_LIMIT"], build.FORBIDDEN_FROM)
+        build.check_dsp_assumptions(STOCK_IMG, S)
+        slack = MAN["dsp_window_slack"]
+        self.assertEqual(slack, S.M7_DSP_LIMIT - (S.M7_DSP + build.DSP_TRAMP_BYTES + MAN["dsp_hot_bytes"]))
+        self.assertGreaterEqual(slack, build.BASE_SETTINGS[S.module]["dsp"]["hot_slack"], "window A's slack")
+        self.assertEqual(IMG[S.M7_DSP_LIMIT - slack - BASE:S.M7_DSP_LIMIT - BASE], bytes(slack), "the slack stays stock's zeros")
+
+    def test_a_window_out_of_place_is_refused(self):
+        for kw, want in ((dict(M7_DSP=S.M7_DSP + 0x100), "is not the window from the clean-start slot's end"),
+                         (dict(M7_DSP=S.M7_DSP - 0x100), "is not the window from the clean-start slot's end"),
+                         (dict(M7_DSP_LIMIT=S.M7_DSP_LIMIT + 0x100), "to the M7 image's end"),
+                         (dict(M7_DSP_LIMIT=S.M7_DSP_LIMIT - 0x100), "to the M7 image's end"),
+                         (dict(DSP_WINDOW_WORDS=tuple(S.DSP_WINDOW_WORDS)[1:]), "image words pointing into the window changed")):
+            with self.subTest(kw=list(kw)):
+                self.refused(lambda: build.check_dsp_assumptions(STOCK_IMG, _Moved(S, **kw)), want)
+        bad = bytearray(STOCK_IMG); bad[S.M7_DSP + 0x200 - BASE] = 1
+        self.refused(lambda: build.check_dsp_assumptions(bytes(bad), S), "not all zero in the base image")
+        bad = bytearray(STOCK_IMG); struct.pack_into("<I", bad, S.M7_DATA_END - BASE, S.M7_DSP - 0x200)
+        self.refused(lambda: build.check_dsp_assumptions(bytes(bad), S), "not below the window and its guard")
+
+    def test_the_split_elf_is_checked(self):
+        """check_dsp_elf on the shipped ELF passes; a hot function listed cold, a cold one not listed, or less slack than the
+        base asks for, refuse."""
+        e = (BUILD / "dsp.elf").read_bytes()
+        origin, limit, cold = S.M7_DSP + build.DSP_TRAMP_BYTES, S.M7_DSP_LIMIT, COLD
+        slack = build.BASE_SETTINGS[S.module]["dsp"]["hot_slack"]
+        build.check_dsp_elf(e, origin, limit, cold, slack)
+        self.refused(lambda: build.check_dsp_elf(e, origin, limit, cold, MAN["dsp_window_slack"] + 4), "B of slack")
+        saved = build.DSP_COLD_FUNCS, build.DSP_HOT_FUNCS
+        try:
+            build.DSP_COLD_FUNCS = tuple(f for f in saved[0] if f != "wt_prop")
+            self.refused(lambda: build.check_dsp_elf(e, origin, limit, cold, slack), "are not DSP_COLD_FUNCS")
+            build.DSP_COLD_FUNCS, build.DSP_HOT_FUNCS = saved[0], saved[1] + ("an_prop",)
+            self.refused(lambda: build.check_dsp_elf(e, origin, limit, cold, slack), "are not in window A")
+        finally:
+            build.DSP_COLD_FUNCS, build.DSP_HOT_FUNCS = saved
+        funcs = {build.dsp_func_name(n): a & ~1 for n, a in DSP.items() if not n.startswith("tramp_")}
+        self.assertTrue(all(COLD[0] <= funcs[f] < COLD[1] for f in build.DSP_COLD_KEEP), "the trampolines' cold entries")
+        self.assertTrue(all(S.M7_DSP <= funcs[f] < S.M7_DSP_LIMIT for f in build.DSP_HOT_FUNCS if f in funcs), "hot ones")
+
+    def test_the_trampolines_reach_the_cold_entries(self):
+        """Window A's trampolines call an_prop / an_note / x2_clear / x2_connect in bank 2 (bl, +-16 MB)."""
+        md = Cs(CS_ARCH_ARM, CS_MODE_THUMB | CS_MODE_MCLASS)
+        for t, fn in (("tramp_prop", "an_prop"), ("tramp_note", "an_note"), ("tramp_clear", "x2_clear"), ("tramp_conn", "x2_connect")):
+            ins = list(md.disasm(IMG[DSP[t] - BASE:DSP[t] - BASE + 0x40], DSP[t]))
+            bls = [int(i.op_str[1:], 16) for i in ins if i.mnemonic == "bl"]
+            self.assertIn(DSP[fn] & ~1, bls, f"{t} calls {fn}")
+            self.assertTrue(COLD[0] <= DSP[fn] < COLD[1], f"{fn} is in the cold block")
+
+
+@unittest.skipUnless(HAVE, "no analog group in this image (1.6.1, or left out)")
 class WindowGuards(unittest.TestCase):
     """BE4.44 W0 (docs/plan-wt-fm.md 5, buy-back 1): the hold-shortcut stubs moved to the page above our M7 slice, so the
     DSP window ends at M7_TRAMP (40 KB). check_dsp_assumptions bounds the window by M7_TRAMP (S6a's old bound, CTRL_INPUT,
@@ -490,6 +696,7 @@ class WindowGuards(unittest.TestCase):
             check()
         self.assertIn(want, str(cm.exception))
 
+    @unittest.skipIf(PACKED, "BE4.44 W0's 1.6.x layout (the window below M7_TRAMP); 1.7.1's packed window: PackedWindow")
     def test_this_layout_passes(self):
         self.assertEqual((S.M7_DSP_LIMIT, S.CTRL_INPUT, S.CTRL_STARTUP),
                          (S.M7_TRAMP, S.M7_LIMIT, S.M7_LIMIT + 0x800), "window up to M7_TRAMP; stubs one page up, same layout")
@@ -499,6 +706,7 @@ class WindowGuards(unittest.TestCase):
         self.assertNotEqual(w(S.CTRL_INPUT), 0, "the input stub is at CTRL_INPUT")
         self.assertNotEqual(w(S.CTRL_STARTUP), 0, "the startup stub is at CTRL_STARTUP")
 
+    @unittest.skipIf(PACKED, "BE4.44 W0's 1.6.x layout (the window below M7_TRAMP); 1.7.1's packed window: PackedWindow")
     def test_a_window_over_our_m7_slice_is_refused(self):
         """A window one page past M7_TRAMP (over the trampolines), and the old bound's largest (up to CTRL_INPUT, over the
         whole C slice): refused by the bound itself, not by a later check that happens to trip (the page above M7_TRAMP holds
@@ -508,12 +716,14 @@ class WindowGuards(unittest.TestCase):
                 self.refused(lambda: build.check_dsp_assumptions(STOCK_IMG, _Moved(S, M7_DSP_LIMIT=hi)),
                              "below our M7 slice")
 
+    @unittest.skipIf(PACKED, "BE4.44 W0's 1.6.x layout (the window below M7_TRAMP); 1.7.1's packed window: PackedWindow")
     def test_stubs_inside_the_c_slice_are_refused(self):
         moved = _Moved(S, CTRL_INPUT=S.M7_LIMIT - 0x200, CTRL_STARTUP=S.M7_LIMIT - 0x100)
         self.refused(lambda: build.check_ctrl_placement(moved, (S.M7_DSP, S.M7_DSP_LIMIT)), "overlaps our M7 slice")
         # control: buy-back 1b (the same stubs with the C slice's limit lowered by 0x200) is accepted
         build.check_ctrl_placement(_Moved(moved, M7_LIMIT=S.M7_LIMIT - 0x200), (S.M7_DSP, S.M7_DSP_LIMIT))
 
+    @unittest.skipIf(PACKED, "BE4.44 W0's 1.6.x layout (the window below M7_TRAMP); 1.7.1's packed window: PackedWindow")
     def test_stubs_inside_the_window_or_past_the_m7_image_are_refused(self):
         old = _Moved(S, CTRL_INPUT=S.M7_TRAMP - 0x1000, CTRL_STARTUP=S.M7_TRAMP - 0x800)   # BE4.43's place
         self.refused(lambda: build.check_ctrl_placement(old, (S.M7_DSP, S.M7_DSP_LIMIT)), "overlaps the DSP window")
@@ -521,6 +731,7 @@ class WindowGuards(unittest.TestCase):
         late = _Moved(S, CTRL_STARTUP=build.M7_IMAGE_END - 0x80)
         self.refused(lambda: build.check_ctrl_placement(late, (S.M7_DSP, S.M7_DSP_LIMIT)), "past the M7 image's end")
 
+    @unittest.skipIf(PACKED, "BE4.44 W0's 1.6.x layout (the window below M7_TRAMP); 1.7.1's packed window: PackedWindow")
     def test_the_bounds_are_exact(self):
         """W0 review: each bound at its edge. The startup slot may end exactly at 0x080E0000, not 4 B past it; the stubs may
         touch our M7 slice or a window on either side, not reach 4 B into it."""
@@ -1211,9 +1422,13 @@ class Props(unittest.TestCase):
         the memset: 0x05, 0x27 and 0x31 only, M). Each of our eight keys (BE4.43: the FM envelope's 0x1A4 and 0x1A0 too), at
         its extremes, an oscillator's track handle and either index: posted once, unchanged, never broadcast; and the posted
         message, through stock's root (WT_ROOT_PROPERTY), reaches an_prop for that oscillator."""
+        # per base (typed: 1.6.8 as measured for P3; P4 1.7.1, batch B3 M: the ctor's last memset(engine + 0x952B, 0, 0x21A =
+        # REG_KEYS), its one caller's allocation literal 0x164E0; H_INPUT tests the same byte, movw r0, #0x952b; ldrb r2, [r2, r0];
+        # the mailbox engine + 0x7190 is 1.6.8's, on 1.7.1 the one a stock key's post goes to)
+        size, tab, n, mbox = {"stock_168": (0x15C20, 0x8CB2, 0x1F2, 0x7190), "stock_171": (0x164E0, 0x952B, 0x21A, None)}[S.module]
         r = Rig()
-        eng = r.alloc(0x15C20)
-        r.u.mem_write(eng + 0x8CB2, b"\xAA" * 0x1F2)          # not zero before the ctor: its memset is seen
+        eng = r.alloc(size)
+        r.u.mem_write(eng + tab, b"\xAA" * n)                 # not zero before the ctor: its memset is seen
         md = Cs(CS_ARCH_ARM, CS_MODE_THUMB | CS_MODE_MCLASS)
         body = list(md.disasm(IMG[S.ENGINE_CTOR - BASE:S.ENGINE_CTOR - BASE + 0x400], S.ENGINE_CTOR))
         end = next(i.address for i in body if i.mnemonic == "pop.w" and "pc" in i.op_str)
@@ -1225,10 +1440,10 @@ class Props(unittest.TestCase):
         r.call(S.ENGINE_CTOR, eng)
         for h in hooks:
             r.u.hook_del(h)
-        flags = bytes(r.u.mem_read(eng + 0x8CB2, 0x1F2))
+        flags = bytes(r.u.mem_read(eng + tab, n))
         self.assertEqual([k for k, b in enumerate(flags) if b], [0x05, 0x27, 0x31], "the constructor's flagged keys")
         keys = (K_TYPE, K_SHAPE, K_SYNC, K_GLIDE, K_SUBFM, K_FM12, K_FMATK, K_FMDEC)
-        self.assertTrue(all(k < 0x1F2 and not flags[k] for k in keys), "none of ours is flagged")
+        self.assertTrue(all(k < n and not flags[k] for k in keys), "none of ours is flagged")
         posts, casts = [], []
         def post(u, a, size, _):
             posts.append((u.reg_read(UC_ARM_REG_R0), u.reg_read(UC_ARM_REG_R1), bytes(u.mem_read(u.reg_read(UC_ARM_REG_R1), 0x18))))
@@ -1245,6 +1460,7 @@ class Props(unittest.TestCase):
             return m
         send(0x05, 1, 0)
         self.assertEqual((casts, len(posts)), ([0xFFFFFFFE], 1), "control: a flagged key is also broadcast (the hook sees it)")
+        mbox = eng + mbox if mbox is not None else posts[0][0]       # 1.7.1: the track mailbox a stock key's post goes to
         pool_alloc(r)
         root = r.alloc(0x2F0); r.call(S.WT_ROOT_CTOR, root); r.w32(root + S.ROOT_HANDLE, 0x4D)
         v = r.r32(root + 0x14)
@@ -1257,7 +1473,7 @@ class Props(unittest.TestCase):
                         self.assertEqual(casts, [], "not broadcast")
                         self.assertEqual(len(posts), 1, "posted once")
                         bus, msg, raw = posts[0]
-                        self.assertEqual((bus, msg), (eng + 0x7190, m), "the track mailbox, this message")
+                        self.assertEqual((bus, msg), (mbox, m), "the track mailbox, this message")
                         self.assertEqual(raw, struct.pack("<BBhIIIIhh", 0x3E, 0, 0, 0, 0x4D, key, value & 0xFFFFFFFF, index, 0)[:0x18],
                                          "unchanged")
                         if value == 1 and key != K_TYPE:
@@ -1844,6 +2060,7 @@ P3_STOP = 1.0195           # docs/plan-wt-fm.md 6: P3Identity's stop line (M1's 
 
 
 @unittest.skipUnless(HAVE, "no analog group in this image (1.6.1, or left out)")
+@unittest.skipUnless(REF_OK, f"no BE4.40 reference build for this base at {REF} (BE_REF; P4: it replays on its own base only)")
 class P3Identity(unittest.TestCase):
     """P3 M1 / 6.2 (docs/plan-p3-fm-bits.md, review R17): with every FM amount 0 and Bit Depth Full, this build plays the
     identity set exactly as BE4.40. Each case runs twice from the same start, on this build's image and on the BE4.40
@@ -2219,9 +2436,9 @@ def level_taps(r, inject=None):
     y is written over s before Level runs; i is the oscillator (0 OSC1, 1 OSC2, by r0 = osc + OSC_SMOOTH against r.v, which
     voice_case sets; None where r has no r.v); the list's .osc holds each block's i. (BE4.42: BE4.41's an_crush capture,
     .calls / .dc / .stray, is gone with Bit Depth.)"""
-    got, lo, hi = Taps(), S.M7_DSP, S.M7_DSP_LIMIT
+    got = Taps()
     def h(uc, a, size, _):
-        if not lo <= (uc.reg_read(UC_ARM_REG_LR) & ~1) < hi:
+        if not in_dsp(uc.reg_read(UC_ARM_REG_LR) & ~1):
             return
         p, n = uc.reg_read(UC_ARM_REG_R1), uc.reg_read(UC_ARM_REG_R3)
         x = np.frombuffer(bytes(uc.mem_read(p, 4 * n)), dtype="<f4").copy()
@@ -2358,7 +2575,8 @@ class BitDepthGone(unittest.TestCase):
         self.assertEqual([n for n in names if n in ("an_crush", "an_dc") or "part_post" in n], [], "no Bit Depth code")
         self.assertEqual(sorted(n for n in names if build.DSP_REFUSED_LIBM.match(n)), [], "the shipped ELF: no libm name")
         origin, limit = S.M7_DSP + build.DSP_TRAMP_BYTES, S.M7_DSP_LIMIT
-        build.check_dsp_elf(e, origin, limit)                    # control: the shipped ELF passes
+        cold = (COLD[0], COLD[1]) if PACKED else None
+        build.check_dsp_elf(e, origin, limit, cold)              # control: the shipped ELF passes
         shoff, (shentsize, shnum) = struct.unpack_from("<I", e, 32)[0], struct.unpack_from("<HH", e, 46)
         secs = [struct.unpack_from("<10I", e, shoff + i * shentsize) for i in range(shnum)]
         st = secs[next(s for s in secs if s[1] == 2)[6]]           # the symbol table's string table (not .debug_str)
@@ -2367,7 +2585,7 @@ class BitDepthGone(unittest.TestCase):
         bad = e[:at] + b"\0fmaxf\0\0\0" + e[at + 9:]
         self.assertIn("fmaxf", {n for n, *_ in build.elf_sections(bad)[1]})
         with self.assertRaises(SystemExit) as cm:
-            build.check_dsp_elf(bad, origin, limit)
+            build.check_dsp_elf(bad, origin, limit, cold)
         self.assertIn("fmaxf", str(cm.exception))
         md = Cs(CS_ARCH_ARM, CS_MODE_THUMB | CS_MODE_MCLASS)
         def ins(name):
@@ -2442,7 +2660,7 @@ def render_ranges():
     for k, a in DSP.items():
         if k == "an_render" or "run_flat" in k or "low_step" in k:
             a &= ~1
-            out.append((a, min([b for b in starts if b > a] + [S.M7_DSP_LIMIT])))
+            out.append((a, min([b for b in starts if a < b < dsp_end(a)] + [dsp_end(a)])))
     return sorted(out)
 
 
@@ -3136,7 +3354,7 @@ class SubCopy(unittest.TestCase):
         lo = dsp_sym("an_sub_copy")
         args = []
         r.u.hook_add(UC_HOOK_CODE, lambda uc, a, sz, _: args.append(uc.reg_read(UC_ARM_REG_R3)), begin=lo, end=lo)
-        hi = min([a & ~1 for a in DSP.values() if (a & ~1) > lo] + [S.M7_DSP_LIMIT])
+        hi = min([a & ~1 for a in DSP.values() if lo < (a & ~1) < dsp_end(lo)] + [dsp_end(lo)])
         divs = [0]
         def vdiv(uc, a, sz, _):
             if sz == 4:
@@ -3489,7 +3707,7 @@ def sym_range(name):
     """[start, end) of one DSP function (its exact name, or the one mangled name containing it): its symbol to the next DSP
     symbol (or the window's end)."""
     a = DSP[name] & ~1 if name in DSP else dsp_sym(name)
-    return a, min([b & ~1 for b in DSP.values() if (b & ~1) > a] + [S.M7_DSP_LIMIT])
+    return a, min([b & ~1 for b in DSP.values() if a < (b & ~1) < dsp_end(a)] + [dsp_end(a)])
 
 
 def fm_ranges():
@@ -5549,7 +5767,7 @@ class WtFmW1(unittest.TestCase):
         seen = set()
         def hook(u, acc, a, size, val, _):
             pc = u.reg_read(UC_ARM_REG_PC)
-            if not S.M7_DSP <= pc < S.M7_DSP_LIMIT:
+            if not in_dsp(pc):
                 seen.update(range(a - k1, a - k1 + size))
         w.r.u.hook_add(UC_HOOK_MEM_WRITE, hook, begin=k1, end=k1 + 0xBF)
         w.m.note(120)
@@ -5814,7 +6032,7 @@ class WtFmW1(unittest.TestCase):
         k1 = o + S.OSC_KERNEL
         seen = []
         def hook(u, acc, a, size, val, _):
-            if not S.M7_DSP <= u.reg_read(UC_ARM_REG_PC) < S.M7_DSP_LIMIT:
+            if not in_dsp(u.reg_read(UC_ARM_REG_PC)):
                 seen.append((cur, a - k1))
         w.r.u.hook_add(UC_HOOK_MEM_WRITE, hook, begin=k1, end=k1 + 0xBF)
         before = w.area(0)
@@ -5876,8 +6094,11 @@ WT_MIPS_N = 7               # analog.h WT_MIPS
 
 # ---- BE4.44 W2 (docs/plan-wt-fm.md 3.4, 7.1, 7.2, 7.4, D5, D9 (b)): the reader, tier 3 ------------------------------------
 import wt_kmodel as KM                                     # 7.2: stock's kernel, a bit-exact model (re-checked below)
-WT_KERN = 0x080A2000          # stock 1.6.8's kernel read (S_OSC_KERNEL's note: the render's bl at 0x08081D5E)  # addr-ok: stock kernel (W2)
-WT_MIPB_RESET, WT_MIPB_RUN, WT_MIPB_TAPS = 0x08113F10, 0x08113DF0, 0x08113EF8   # addr-ok: stock M4 mip builder (W2 trace)
+WT_KERN = S.WT_KERNEL          # stock's kernel read (the render's one bl; P4: the table's, 1.7.1 0x080A75C0)
+# stock's M4 mip builder (W2 trace; test-only): reset, run, taps. P4: 1.7.1's are 1.6.8's + 0x1C38, the same instructions (the
+# taps' 24 B found once in the image; reset / run decoded side by side, M)
+WT_MIPB_RESET, WT_MIPB_RUN, WT_MIPB_TAPS = {"stock_168": (0x08113F10, 0x08113DF0, 0x08113EF8),   # addr-ok: stock M4 mip builder
+                                            "stock_171": (0x08115B48, 0x08115A28, 0x08115B30)}.get(S.module, (0, 0, 0))   # addr-ok: stock M4 mip builder
 WT_THR = MAN["wt_mip"] if MAN["wt_mip"] == "off" else float(MAN["wt_mip"])   # D5: this build's threshold, the manifest's
                                            # only (build.py BE_WT_MIP; no copy here); W3: "off", never coarser than stock's level
 wt_rule = unittest.skipIf(WT_THR == "off", "BE_WT_MIP=off: no mip rule to test (WtFmW3.test_mip_off tests that build)")
@@ -8700,10 +8921,11 @@ class FmLanesX3(unittest.TestCase):
 
 
 REF444 = Path(os.environ.get("BE_REF444", str(Path.home() / "bento" / "out" / "be444w4f")))
-REF444_OK = (REF444 / "bento1.bin").exists() and (REF444 / "manifest.json").exists()
+REF444_OK = (REF444 / "bento1.bin").exists() and (REF444 / "manifest.json").exists() and     json.loads((REF444 / "manifest.json").read_text()).get("base_sha256") == S.sha256   # P4: its own base only
 
 
 @unittest.skipUnless(HAVE, "no analog group in this image (1.6.1, or left out)")
+@unittest.skipUnless(REF444_OK, f"no BE4.44 reference build for this base at {REF444} (BE_REF444; P4: it replays on its own base only)")
 class X2Identity(unittest.TestCase):
     """BE4.45 X2: nothing routed on our three destinations, this build plays as BE4.44 (BE_REF444, default
     ~/bento/out/be444w4f: its image with its own DSP symbols, replayed) byte for byte: every output sample, the whole voice
@@ -9346,5 +9568,55 @@ def r_settings(r, osc):
     return struct.unpack("<BBBBHHHBB", r.u.mem_read(osc + S.OSC_KERNEL + PROPS_AT, 12))
 
 
+XBASE168 = Path(os.environ.get("BE_XBASE168", str(Path.home() / "bento" / "out" / "m1-be446")))   # a 1.6.8 analog build
+STOCK168 = Path(os.environ.get("BE_STOCK168", str(Path.home() / "bento" / "stock-1.6.8" / "bento1.bin")))
+
+
+def xbase_cases():
+    """X2Identity's cases (the device's path: stock's root, voice render and sub; FM knobs, envelopes, a Position LFO) run on
+    this build: {name: (every output block's bytes hex, the FM stats words, instructions of an_enter + both renders)}."""
+    tc = X2Identity("test_nothing_routed_is_be444_byte_for_byte")
+    out = {}
+    for name, kw in X2Identity.CASES:
+        outs, _, fm, cost = tc.run_case(Rig(), kw)
+        out[name] = ([b.hex() for b in outs], list(fm), cost)
+    return out
+
+
+@unittest.skipUnless(HAVE and S.module == "stock_171", "P4: 1.7.1 against a 1.6.8 build (only a 1.7.1 build)")
+class CrossBase(unittest.TestCase):
+    """P4 (1.7.1): the same DSP sources on another base's stock code. X2Identity's eight cases (Analog and Wavetable pairs, Sub
+    FM / FM 1>2 / envelopes, a stock routing) run on this 1.7.1 build and, in a child process with this suite's own harness, on
+    a 1.6.8 analog build (BE_XBASE168, default v4.46): every output sample and the FM stats words are the same byte for byte,
+    so 1.7.1's stock helpers (masked-identical, B1) and our hooks render as 1.6.8's. Instructions (an_enter + both renders)
+    are printed side by side: the split DSP changes no instruction (bank 2 costs cycles only)."""
+    @classmethod
+    def setUpClass(cls):
+        import subprocess, tempfile
+        if not (XBASE168 / "bento1.bin").exists() or not STOCK168.exists():
+            raise unittest.SkipTest(f"no 1.6.8 build at {XBASE168} (BE_XBASE168) or stock 1.6.8 at {STOCK168} (BE_STOCK168)")
+        with tempfile.TemporaryDirectory() as d:
+            out = Path(d) / "renders.json"
+            subprocess.run([sys.executable, str(Path(__file__).resolve()), str(STOCK168), str(XBASE168)], check=True,
+                           env={**os.environ, "BE_DUMP_RENDERS": str(out)}, capture_output=True, timeout=1800)
+            cls.ref = json.loads(out.read_text())
+        cls.got = xbase_cases()
+
+    def test_the_renders_are_168s_byte_for_byte(self):
+        self.assertEqual(sorted(self.got), sorted(self.ref))
+        rows = []
+        for name in self.ref:
+            with self.subTest(case=name):
+                a, b = self.got[name], self.ref[name]
+                self.assertGreater(len(set(a[0])), 1, "the voice plays")
+                same(self, a[0], b[0], f"{name}: output")
+                self.assertEqual(a[1], b[1], f"{name}: the FM stats")
+                rows.append(f"{name} {a[2]} / {b[2]}")
+        print("\n  CrossBase: instructions per case (1.7.1 / 1.6.8): " + "; ".join(rows), file=sys.stderr)
+
+
 if __name__ == "__main__":
+    if os.environ.get("BE_DUMP_RENDERS"):          # CrossBase's child: this build's renders of X2Identity's cases, then stop
+        Path(os.environ["BE_DUMP_RENDERS"]).write_text(json.dumps(xbase_cases()))
+        sys.exit(0)
     unittest.main(argv=[sys.argv[0], "-v", *sys.argv[1:]])

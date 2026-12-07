@@ -60,7 +60,9 @@ SETTINGS = B.BASE_SETTINGS[S.module]
 MOVED = bool(SETTINGS.get("m7_stack_move"))
 # P0 review: the M4 skips the Region by a per-base switch (m4_diag.c counters), not by poly_cap being left out: a 1.6.1
 # BE_DISABLE=poly_cap bisect keeps v3.70's read (taken = 1)
-REGION_UNTAKEN = "-DBE_REGION_UNTAKEN" in SETTINGS["m4_flags"]
+# P4: with a synth group built the M4 gates the read on this boot's take word instead (m4_diag.c: #ifndef BE_OMIT_SYNTH comes
+# first), so the switch is inert there (1.7.1's analog build reads the stats once the M7 has taken and zeroed the Region)
+REGION_UNTAKEN = "-DBE_REGION_UNTAKEN" in SETTINGS["m4_flags"] and {"analog", "drums"} <= OMITTED
 # P1 (1.7.1): the M7 keeps no per-event trace records on this base (m7_diag.c put(), BE_TRACE_STATS_ONLY), only its
 # statistics; the M4 says so where it would print the records (m4_diag.c ring_tail). Both flags or neither.
 # P1 review: which bases are stats-only is typed here, not read from the build (a build that lost the flag on both cores
@@ -77,9 +79,11 @@ LAYOUT = B.layout(S)
 # the append area (flash bank 2, above M4_FROM), so "pc >= M4_FROM" alone does not mean the M4 there.
 OUR_CODE = list(LAYOUT["BANK1_SLOTS"]) + [(S.APPEND_FROM, 0x081E0000)]  # addr-ok: M7 MPU R12 (persistent storage)
 M7_BANK2 = (S.M7_CODE, LAYOUT["M7_APPEND_END"]) if LAYOUT["M7_APPEND_END"] else (0, 0)
+# P4 (1.7.1): the analog build's cold DSP block runs on the M7 too (DSP_COLD, the append run's last block)
+DSP_COLD = (LAYOUT["DSP_COLD"], LAYOUT["DSP_COLD_LIMIT"]) if "DSP_COLD" in LAYOUT and SETTINGS.get("dsp") else (0, 0)
 def on_m4(pc):
-    """Code at pc runs on the M4: the M4 half of the image, except our M7 block there (1.7.1)."""
-    return pc >= M4_FROM and not M7_BANK2[0] <= pc < M7_BANK2[1]
+    """Code at pc runs on the M4: the M4 half of the image, except our M7 blocks there (1.7.1: the C code, the cold DSP)."""
+    return pc >= M4_FROM and not M7_BANK2[0] <= pc < M7_BANK2[1] and not DSP_COLD[0] <= pc < DSP_COLD[1]
 TRACE = "trace" not in OMITTED                 # from the manifest (a plan may omit trace; P0 1.7.1 builds it)
 SLICE_IN_AXI = 0x24000000 <= D2 < 0x24080000   # 1.6.8: the M4's MPU maps AXI as Device
 
@@ -1205,7 +1209,7 @@ class ReadinessDiagnostics(FatFsRig):
     def test_m4_never_writes_the_region_and_stays_inside_its_stats(self):
         reads, writes = [], []
         def m(uc, k, a, n, v, _):
-            if uc.reg_read(UC_ARM_REG_PC) >= M4_FROM: (writes if k == UC_MEM_WRITE else reads).append(a)   # the M4's
+            if on_m4(uc.reg_read(UC_ARM_REG_PC)): (writes if k == UC_MEM_WRITE else reads).append(a)   # the M4's
         h = self.u.hook_add(UC_HOOK_MEM_READ | UC_HOOK_MEM_WRITE, m, begin=self.REGION, end=self.REGION + 0x3FFF)
         self.u.ctl_flush_tb()
         self.ready(); self.save_text(); self.tick(2000)         # boot, publish, the M7's take, a save, a poll

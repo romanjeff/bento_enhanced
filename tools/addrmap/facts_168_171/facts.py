@@ -988,6 +988,26 @@ REVIEWED = {
     'KEY_DR_ENGINE': dict(value=0x1a8, evidence='M (P4 B7, reviewer + skeptic): ours. As KEY_DR_FIRST (runtime consumers not re-measured: drums port)'),
     'KEY_DR_TRACK': dict(value=0x1a2, evidence='M (P4 B7, reviewer + skeptic): ours. As KEY_DR_FIRST (runtime consumers not re-measured: drums port)'),
     'KEY_POLY_MODE': dict(value=0x2e, evidence="M (P4 B7, reviewer + skeptic): registry 'Poly Mode' type 7, 6 choices; One-Shot key table 0x081AEAD8 +0x16"),
+    # P4 test-side entries (test_analog / test_synth_ui / test_native_props): stock functions the emulated suites run, stub or
+    # check, measured by the P4 implementer (capstone vs 1.6.8: first 40-60 instructions, branch targets / PC literals masked)
+    'GFX_CACHE_LDR': dict(value=0x08116FC2, evidence='M (P4 implementer): ldr r0,[pc,#0xf0]; bl GFX_CACHE_INIT 0x0818BFDC (as 1.6.8 0x0811538A)'),
+    'MENU_COUNT': dict(value=0x08145FFC, orig='0823', evidence="M (P4 implementer): str r3,[sp]; movs r3,#8; add.w r2,r6,#0x190 (as 1.6.8 0x08142EB4; the next movs r1 colour is #0xf8, 1.6.8 #0xf6); test_synth_ui checks it stays stock"),
+    'PANE_TEXT_4': dict(value=0x08166EA6, orig='25f0f6fa', evidence="M (P4 B4 skeptic, implementer): in PANE_TEXT_5 / 6's function: ldr r1,='No WAV'; mov r0,r6 (view + 0x3154, stride 0x360); bl SLOT_TITLE (as 1.6.8 0x0815FF5E: PANE_TEXT_5 - 0xA): stock's label, not hooked; tests"),
+    'ENGINE_CTOR': dict(value=0x0805CF00, evidence="M (P4 B3, both): the M7 engine constructor, one caller 0x08091B8E on an allocation of 0x164E0 (literal at 0x08091B7E); its tail memset(engine + 0x952B, 0, 0x21A = REG_KEYS) (movw r0,#0x952b 0x0805D1FE, movw r2,#0x21a, bl 0x080ABAAC at 0x0805D236: the body's last bl) then strb 1 to +0x31 / +0x27 / +0x05 (r8 = engine + 0x9000); H_INPUT tests the same byte (movw r0,#0x952b; ldrb r2,[r2,r0] at 0x0805B502). The body changed (token similarity 0.741: new fields); test_analog OD7 runs it with every other call stubbed; tests only"),
+    'KEY_MX_FIRST': dict(value=0x16F, evidence="M (P4 implementer): emulated REG_BUILD on both bases: 0x16F 'Source 1' type 4, 0x170 'Amount 1' type 11, 0x171 'Source 2' (the Mod Matrix row keys, unchanged); tests (test_native_props FmEnvMatrix)"),
+    'PANE_TEXT_2': dict(value=0x08166816, orig='25f03efe', evidence="M (P4 B4 skeptic, implementer): add.w r0,r0,#0x3140; adds r0,#0x14; ldr r1,='No WAV'; add r0,sb; bl SLOT_TITLE (view + 0x3154, stride 0x360: stock's label, not hooked; tests)"),
+    'SYNTH_VIEW_CTOR': dict(value=0x08166F20, evidence='M (P4 B5 / implementer): 40 insns masked = 1.6.8 0x0815FFD8 but the view offsets (+0x40); its literal 0x08167258 holds the class (SYNTH_VIEW_TICK_SLOT); the panes at +0x3590 / +0x3870'),
+    'SYNTH_VIEW_EVENT': dict(value=0x08167E48, evidence='M (P4 B5 / implementer): the class slot 12 (0x081B0024 = 0x08167E49); masked = 1.6.8 0x08160F00 but the UI ids +2 (cmp #0xf1 / #0xce / #0x7b, movs #0xaa) and view offsets +0x40'),
+    'SYNTH_VIEW_EV_SLOT': dict(value=0x081B0024, orig='497e1608', evidence='M (P4 B5): synth view class 0x081AFFF4 + 0x30 = SYNTH_VIEW_EVENT | 1'),
+    'DEST_NAME': dict(value=0x08160998, evidence='M (P4 B6 / implementer): 60 insns masked = 1.6.8 0x08159A5C but ldr.w r2,[r2,#0xdb8] (the track handle, view + 0x11CDB8); loads MX_WT_DEST_N_LIT_4 / LIT_4 and DEST_FMT_LIT'),
+    'MODEL_CHILD_EDIT': dict(value=0x0813572C, evidence='M (P4 B3, both; implementer: 60 insns masked = 1.6.8 0x08132B78): the only code change is its row-refresh post movs r3,#0xc5 (1.6.8 #0xc3) at 0x0813583E (EV_ROW_REFRESH)'),
+    'MX_SET_ROUTE': dict(value=0x0813738C, orig='2de9f04f', evidence='M (P4 B6, both; implementer: 40 insns masked = 1.6.8 0x081347E4, 0 diffs): the model handler tbh case 0xD2 (EV_MX_ROUTE 0xD3) -> bl here, its only caller'),
+    'PATCH_READ': dict(value=0x081339AC, evidence='M (P4 implementer): 40 insns masked = 1.6.8 0x0813163C, 0 diffs'),
+    'PROJECT_WRITE': dict(value=0x081334E0, evidence='M (P4 implementer): masked = 1.6.8 0x08131220 but the path kept in [sp,#8] (not r8; P0 SAVE_WRITE_SITE)'),
+    'PROJECT_READ': dict(value=0x081336B4, evidence='M (P4 implementer): masked = 1.6.8 0x081313EC up to an added null check (cmp r0,#0; beq.w) after its first call; tests run it'),
+    'PROP_PUSH': dict(value=0x0813FAE8, evidence='M (P4 implementer): masked = 1.6.8 0x0813E4B8 but the frame 8 B larger (sub.w sp,#0x254; its slots +8) and the object in sl'),
+    'LOAD_PUSH_ALL': dict(value=0x08141CEC, evidence='M (P4 implementer): masked = 1.6.8 0x0813FEC8 but two model offsets +0x1C (adds r0,#0x6c / #0x50)'),
+    'CELL_TYPE_OF': dict(value=0x081333B8, evidence="M (P4 implementer): masked = 1.6.8 0x08131168 but the type-name table bound cmp r4,#0x32 (#0x30: type 0x31's name) and a plugin-name check before its default"),
 }
 
 # ======== P0 new names (D6): not in stock_168 (1.6.x never builds the stack move); gen_table.py adds them as status "new".
