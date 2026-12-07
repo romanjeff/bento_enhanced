@@ -18,6 +18,8 @@ from unicorn import UcError, UC_HOOK_CODE
 from unicorn.arm_const import UC_ARM_REG_PC, UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_LR
 from bases import from_build
 S = from_build(sys.argv[2], Path(sys.argv[1]).read_bytes())   # the base table this build was made from
+from expected_values import EXPECTED
+X = EXPECTED[S.module]   # P3: the step code's stock view fields / slots / keys, from the independent record (not the table)
 D2 = S.D2_SLICE                                                # our shared slice (per base)
 
 OUT = Path(sys.argv[2]); del sys.argv[1:3]
@@ -73,8 +75,8 @@ class Real:
 
     def bind(self, tab, ctx=CTX):
         """The drum view on a tab; ctx != 0 = a bound sequence."""
-        self.u.mem_write(V_DRUM + 0x113E0, bytes([tab]))
-        self.e.w(V_DRUM + 0x113E4, ctx); self.e.w(V_DRUM + 0x113DC, ctx)
+        self.u.mem_write(V_DRUM + X["DRUM_V_TAB"], bytes([tab]))
+        self.e.w(V_DRUM + X["DRUM_V_SEQ"], ctx); self.e.w(V_DRUM + X["DRUM_V_CONTAINER"], ctx)
 
     def event(self, handler, view, id_):
         self.u.mem_write(EVT, struct.pack("<HH4I", id_, 0, 0, 0, 0, 0))
@@ -101,7 +103,7 @@ class Real:
         return self.e.r(CFGB + 12 + 8 * 232 + 8 * 12 + 8)
 
     def piano_keys(self):
-        return list(struct.unpack("<6H", self.u.mem_read(V_PIANO + 0x11BCC0, 12)))
+        return list(struct.unpack("<6H", self.u.mem_read(V_PIANO + X["PIANO_SLOT_KEYS"], 12)))
 
 
 class NoteModReal(unittest.TestCase):
@@ -122,7 +124,7 @@ class NoteModReal(unittest.TestCase):
         self.r.bind(1)
         self.r.event(DRUM_EVENT, V_DRUM, NM)
         self.healthy("press from Sequence")
-        self.assertEqual(self.r.u.mem_read(V_DRUM + 0x113E0, 1)[0], 0, "moved to Step")
+        self.assertEqual(self.r.u.mem_read(V_DRUM + X["DRUM_V_TAB"], 1)[0], 0, "moved to Step")
         self.assertEqual(self.r.nm_mask() & 1, 1, "on")
 
     def test_press_on_step_then_off(self):

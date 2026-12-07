@@ -26,5 +26,5 @@ __attribute__((used, retain)) void step_edit(void *v) {
     u32 past = UI_TICK_MS - (LONG_HOLD_MS + 1u);
     if (!past) past = 0xffffffffu;   /* 0 means "not held" */
     for (u32 i = 0; i < 32; i++)
-        if (W(v, 0x11420 + i * 4)) W(v, 0x11420 + i * 4) = past;
+        if (W(v, S_DRUM_V_HELD + i * 4)) W(v, S_DRUM_V_HELD + i * 4) = past;
 }

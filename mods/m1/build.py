@@ -23,6 +23,7 @@ sys.path.insert(0, str(HERE))
 import bases
 from bases import literal_check
 from expected_values import EXPECTED
+import step_witness
 
 BASE = 0x08040000
 S = None   # the base's table (bases.Base), set by use_base(); stock addresses are S.<NAME>
@@ -77,9 +78,9 @@ def proven_max(module):
 GROUPS_V372 = ("trace", "stall", "irq30", "bbox", "poly_cap", "retrig", "cond_engine", "nmod", "inta_curve", "poly_at",
                "inta_live", "cond_ui", "step", "hold", "mx")
 BASE_SETTINGS = {
-    "stock_161": dict(version="3.72", m4_flags=(), m7_flags=(), groups=GROUPS_V372, default_off=("analog", "note0", "drums"),
+    "stock_161": dict(version="3.72", doc_read_callers=4, m4_flags=(), m7_flags=(), groups=GROUPS_V372, default_off=("analog", "note0", "drums"),
                       m4_note_on=dict(msg="", ch="r8", note="r7", val="r11", port="r9", sink="r6", sink_lit=False)),
-    "stock_168": dict(version="4.47", cond_ui_bytes=0x200, m4_flags=("-mstrict-align", "-DBE_REC_WORD_LOG"), prop_template_n=0x2FC, m7_flags=("-DBE_NOTES_ABOVE_127", "-DBE_PLAY_COUNT_WRAP"),
+    "stock_168": dict(version="4.47", doc_read_callers=4, cond_ui_bytes=0x200, m4_flags=("-mstrict-align", "-DBE_REC_WORD_LOG"), prop_template_n=0x2FC, m7_flags=("-DBE_NOTES_ABOVE_127", "-DBE_PLAY_COUNT_WRAP"),
                       groups=("trace", "stall", "irq30", "bbox", "poly_cap", "retrig", "cond_engine", "nmod", "inta_curve",
                               "poly_at", "inta_live", "cond_ui", "step", "hold", "analog", "note0", "drums"), default_off=("mx", "drums"), omit_off=("drums",),
                       m4_note_on=dict(msg="add r5, sp, #4; ", ch="r9", note="r6", val="r4", port="r7", sink="r4", sink_lit=True)),
@@ -112,13 +113,20 @@ BASE_SETTINGS = {
     # with note0 left out, a retrig MIDI hit of a stored note 0 goes out as stock's drum note, like the step itself.
     # BE_COND_RECLAIM (m7_conditions.c, P2 review): track objects are heap-allocated, so a full condition-counter table
     # gives its least recently used slot to a new sequence instead of playing every condition as Always until reboot.
-    "stock_171": dict(version="5.02", proven_max=0x19FE98,
-                      m4_flags=("-mstrict-align", "-DBE_REGION_UNTAKEN", "-DBE_ALLOC_ATOMIC", "-DBE_TRACE_STATS_ONLY"),
+    # P3 (docs/plan-171-port.md, P3 section; Jeff 2026-12-07: P2 + P3 merged): step (per-step Condition / Retrig / Division /
+    # Ramp, piano Condition, hold-to-inspect, be_step_v1, strike velocity, defaults / locks, AT Rec / Out, curves sidecar); every
+    # stock view field / slot / event id / key it names is a table entry read back from stock's code (step_witness.py).
+    # BE_DOC_SKIP_PLUGINS (m4_step.c doc_begin): stock's document reader also reads /Plugins/*.xml; those leave LOADSTATE
+    # alone. doc_read_callers: DOC_READ's bl callers per base (a new reader refuses the build until reviewed). nmod stays out,
+    # so m4_step.c hides the Note Mod button (BE_NO_NMOD).
+    "stock_171": dict(version="5.03", proven_max=0x19FE98, doc_read_callers=6,
+                      m4_flags=("-mstrict-align", "-DBE_REGION_UNTAKEN", "-DBE_ALLOC_ATOMIC", "-DBE_TRACE_STATS_ONLY",
+                                "-DBE_DOC_SKIP_PLUGINS"),
                       m7_flags=("-DBE_NOTES_ABOVE_127", "-DBE_PLAY_COUNT_WRAP", "-DBE_TRACE_STATS_ONLY", "-DBE_MSENT_DRUM_MAP",
                                 "-DBE_COND_RECLAIM"),
-                      groups=("trace", "bbox", "poly_cap", "poly_at", "cond_engine", "retrig", "cond_ui"),
+                      groups=("trace", "bbox", "poly_cap", "poly_at", "cond_engine", "retrig", "cond_ui", "step"),
                       default_off=("stall", "irq30", "nmod", "inta_curve",
-                                   "inta_live", "step", "hold", "mx", "analog", "drums", "note0"),
+                                   "inta_live", "hold", "mx", "analog", "drums", "note0"),
                       omit_off=("drums",),
                       m4_note_on=dict(msg="add r5, sp, #4; ", ch="r9", note="r6", val="r4", port="r7", sink="r4", sink_lit=True),
                       note_regs=dict(POLYCAP_SEQ_ON_SITE="r5", POLYCAP_PAD_OFF_SITE="r5", POLYCAP_ALL_OFF_SITE="r9"),
@@ -398,7 +406,7 @@ GROUP_NAMES = {
     "step": ("STEP_SAVE_SITE", "STEP_LOAD_SITE", "DRUM_HEADER", "DRUM_ENCODER", "PIANO_HEADER", "PIANO_EVENT",
              "STEP_EDIT_VEL", "STEP_EDIT_PROB", "STEP_EDIT_OFFSET", "STEP_PRESS", "STEP_PRESS_SKIP", "STEP_TOGGLE",
              "STEP_DEFAULTS_READ", "HEADER_GEN", "DRUM_EVENT", "NOTE_INSERT", "NOTE_UPDATE", "DOC_READ", "HOLD_TAP_PAD",
-             "HOLD_TAP_TOUCH"),
+             "HOLD_TAP_TOUCH") + step_witness.READS,   # P3: step_witness.py reads these from the table
     "mx": ("EXT_BUILD", "EXT_EVENT", "EV_ENCODER", "MX_BUILD", "MX_ROUTE", "MX_EDIT", "MX_BAR", "MX_EVENT"),
     "analog": ("M7_DSP", "M7_DSP_LIMIT", "DSP_WINDOW_WORDS", "WT_VOICE_VT_SLOT", "WT_VOICE_RENDER", "WT_OSC_VT_SLOT", "WT_OSC_RENDER",
                "PAGE_KEYS_COPY", "M4_MEMCPY", "PANE_TEXT_1", "PANE_TEXT_3", "PANE_TEXT_5",   # A7: the hints (T2: 2 / 4 stock)
@@ -1485,6 +1493,13 @@ def build(base_img, out):
         if inc(g):
             with S.group(g):
                 m7_engine_witness(base_img, {g})
+    if inc("step"):                                       # P3: the step code's view fields / slots / ids / keys, from stock's code
+        bad = step_witness.grep_gate(HERE) + step_witness.check_c_constants(HERE)
+        if bad:
+            raise SystemExit("step C: stock view offsets must come from the base table (S_ names), and step_witness.py's slot "
+                             "numbers must match m4_step.c:\n  " + "\n  ".join(bad))
+        with S.group("step"):
+            step_witness.check(base_img, S, SETTINGS.get("doc_read_callers"))
     out.mkdir(parents=True, exist_ok=False)
     img = bytearray(base_img)
     writes = []

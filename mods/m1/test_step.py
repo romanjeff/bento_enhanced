@@ -8,22 +8,25 @@ stack frames, drum encoder and piano event wrappers, header wrappers). Stock's
 XML attribute API, note lists, slot/title setters and header builders are
 replaced by Python stubs that record what our code asks for.
 """
-import json, struct, sys, unittest
+import json, re, struct, sys, unittest
 from pathlib import Path
 from unicorn import Uc, UC_ARCH_ARM, UC_MODE_THUMB, UC_MODE_MCLASS, UC_HOOK_CODE
 from unicorn.arm_const import *
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from bases import from_build
 S = from_build(sys.argv[2], Path(sys.argv[1]).read_bytes())   # the base table this build was made from
+from expected_values import EXPECTED
+X = EXPECTED[S.module]   # P3: the step code's stock view fields / slots / keys, from the independent record (not the table)
 D2 = S.D2_SLICE                                                # our shared slice (per base)
 
 BASE, SENT = 0x08040000, 0x08000100
 OUT = Path(sys.argv[2])
 IMG = (OUT / "bento1.bin").read_bytes()
+STOCK = Path(sys.argv[1]).read_bytes()   # P3: StepWitness mutates the stock image
 MAN = json.loads((OUT / "manifest.json").read_text())
 CFG, MAGIC = D2 + 0x1E0, 0x31474144
 REG = 0x30040000                       # fake registry (S.REG_KEYS x 32 B)  # addr-ok: harness
-TOP = S.REG_KEYS - 1                   # the registry's last key (1.6.1: 0x1F2)
+TOP = X["CLAIM_TOP"] - 1              # the top key claim() may take (1.6.x: the registry's last; 1.7.1: below stock's plugin block)
 TAKEN = (TOP, TOP - 2)                 # keys the fake registry gives stock at the top
 CLAIMED = [k for k in range(TOP, 0xFF, -1) if k not in TAKEN][:11]   # what claim() takes, top down
 VIEW = 0x20000000                      # drum step view / piano view (big)
@@ -44,6 +47,9 @@ GEN_SAVED = {'2de9f047': 7, '2de9f043': 6}[S.orig('HEADER_GEN').hex()]
 # their classes run only on a build that has them, and the rig reads their (unreviewed there) entries only then
 MX = "mx" not in MAN.get("omitted", [])
 NO_MX = "this build leaves out mx (Mod Matrix page, External INST rows: deferred on this base)"
+# P3 (1.7.1): the M7 Note Mod engine (nmod) is left out there, so m4_step.c hides its SEQ-page button (BE_NO_NMOD)
+NMOD = "nmod" not in MAN.get("omitted", [])
+NO_NMOD = "this build leaves out nmod: the Note Mod button is hidden (NoteModHidden)"
 
 STORED = [170, 171, 172, 173] + [v for k in range(35) for v in (100 + k, 135 + k)]
 DIVS = ["1/8", "1/8T", "1/8.", "1/16", "1/16T", "1/16.", "1/32", "1/32T", "1/32.", "1/64", "1/64T"]
@@ -95,8 +101,8 @@ class Rig:
         w32(u, S.REGISTRY, REG)
         for k in TAKEN:                                    # some keys at the top are taken natively
             u.mem_write(REG + k * 32, struct.pack("<H", k))
-        w32(u, VIEW + 0x113E4, 0x1234); w32(u, VIEW + 0x113DC, CONT); w32(u, VIEW + 0x11400, 2)
-        w32(u, VIEW + 0x11CD00, 0x5678)                   # piano view: sequence context
+        w32(u, VIEW + X["DRUM_V_SEQ"], 0x1234); w32(u, VIEW + X["DRUM_V_CONTAINER"], CONT); w32(u, VIEW + X["DRUM_V_PAD"], 2)
+        w32(u, VIEW + X["PIANO_V_NOTE_CTX"], 0x5678)                   # piano view: sequence context
         self.notes = []; self.attrs = {}; self.log = []; self.selected_steps = set()
         self.files = {}; self.fils = {}; self.opened = []
         u.hook_add(UC_HOOK_CODE, self.hook)
@@ -172,13 +178,13 @@ class Rig:
             self.log.append("stock-event"); self.ret(1)
         elif a == S.UI_POST:                                     # UI post (view, event): bubbles up
             self.log.append(("post", r32(u, r(1)) & 0xFFFF, r32(u, r(1) + 4))); self.ret()
-        elif a in (S.LIST_SCROLL, S.LIST_SELECT, S.MX_REFRESH):
+        elif MX and a in (S.LIST_SCROLL, S.LIST_SELECT, S.MX_REFRESH):
             self.log.append(("list", a)); self.ret()
         elif a == S.BUTTON_EVENT:                                     # native button event (model, {code, ctx, id})
             self.log.append(("button", r32(u, r(1)), r32(u, r(1) + 8))); self.ret()
-        elif a == S.SLOT_RANGE:                                     # bar slot range (bar, slot, value, min, max)
+        elif MX and a == S.SLOT_RANGE:                                     # bar slot range (bar, slot, value, min, max)
             self.log.append(("range", r(1), r(2), r(3), r32(u, u.reg_read(UC_ARM_REG_SP)))); self.ret()
-        elif a == S.MX_ROWS_BUILD:                                     # matrix: redraw rows
+        elif MX and a == S.MX_ROWS_BUILD:                                     # matrix: redraw rows
             self.log.append("redraw"); self.ret()
         elif MX and a in (S.MX_BAR + 4, S.MX_BUILD + 4, S.MX_ROUTE + 4, S.MX_EDIT + 4):   # stock bodies after a replayed push.w
             n = 7 if a == S.MX_BAR + 4 else 9
@@ -196,15 +202,15 @@ class Rig:
         elif a == BAR_TEXT:
             self.log.append(("text", r(1), cstr(u, r(2)) if r(2) else None)); self.ret()
         elif a == S.STEP_HAS_NOTE:                                     # step has a note? (view, visible idx)
-            step = r32(u, VIEW + 0x113F4) + r(1)
-            self.ret(1 if any(n[1] // 960 == step and (n[0] >> 16) == r32(u, VIEW + 0x11400) for n in self.notes) else 0)
+            step = r32(u, VIEW + X["DRUM_V_FIRST"]) + r(1)
+            self.ret(1 if any(n[1] // 960 == step and (n[0] >> 16) == r32(u, VIEW + X["DRUM_V_PAD"]) for n in self.notes) else 0)
         elif a == S.STEP_SET and r(2) and getattr(self, "real_add", False):
             # Stock's add path, faithfully from where it matters: the model made the note
             # (prob 0, vel 0), a refresh reset the new-step fields, then stock's own code
             # from 0x0815D078 copies the fields into the note (frame as at that point).
-            step = r32(u, VIEW + 0x113F4) + r(1); pad = r32(u, VIEW + 0x11400)
+            step = r32(u, VIEW + X["DRUM_V_FIRST"]) + r(1); pad = r32(u, VIEW + X["DRUM_V_PAD"])
             new = note(step, pad=pad, vel=0, nid=100 + step); self.notes.append(new)
-            w32(u, VIEW + 0x114C0, 100); w32(u, VIEW + 0x114C4, 0); w32(u, VIEW + 0x114C8, 0)
+            w32(u, VIEW + X["DRUM_V_DEF_VEL"], 100); w32(u, VIEW + X["DRUM_V_DEF_PROB"], 0); w32(u, VIEW + X["DRUM_V_DEF_OFFSET"], 0)
             self.log.append(("set", step, r(2)))
             sp = u.reg_read(UC_ARM_REG_SP) - 24
             u.mem_write(sp, struct.pack("<6I", *(u.reg_read(x) for x in (UC_ARM_REG_R4, UC_ARM_REG_R5,
@@ -212,13 +218,13 @@ class Rig:
             sp -= 0x40
             u.mem_write(sp, struct.pack("<I", 0)); u.mem_write(sp + 0x14, struct.pack("<6I", *new))
             u.reg_write(UC_ARM_REG_SP, sp); u.reg_write(UC_ARM_REG_R4, VIEW)
-            u.reg_write(UC_ARM_REG_R8, VIEW + 0x113E4); u.reg_write(UC_ARM_REG_R3, step)
+            u.reg_write(UC_ARM_REG_R8, VIEW + X["DRUM_V_SEQ"]); u.reg_write(UC_ARM_REG_R3, step)
             u.reg_write(UC_ARM_REG_PC, S.STEP_DEFAULTS_READ | 1)
         elif a == S.STEP_SET:                                     # stock set step (view, idx, on)
-            step = r32(u, VIEW + 0x113F4) + r(1)
-            pad = r32(u, VIEW + 0x11400)
+            step = r32(u, VIEW + X["DRUM_V_FIRST"]) + r(1)
+            pad = r32(u, VIEW + X["DRUM_V_PAD"])
             if r(2):
-                self.notes.append(note(step, pad=pad, vel=r32(u, VIEW + 0x114C0), nid=100 + step))
+                self.notes.append(note(step, pad=pad, vel=r32(u, VIEW + X["DRUM_V_DEF_VEL"]), nid=100 + step))
             else:
                 self.notes = [n for n in self.notes if not (n[1] // 960 == step and (n[0] >> 16) == pad)]
             self.log.append(("set", step, r(2))); self.ret()
@@ -228,9 +234,9 @@ class Rig:
             self.log.append("touch"); self.ret()
         elif a == S.GET_PROPERTY and r(1) == S.KEY_SEL_TRACK:       # selected track index
             self.ret(getattr(self, "selected", 2))
-        elif a == S.GET_PROPERTY and r(1) in (0x0F, 0x10):          # a track's MIDI out port / channel
+        elif a == S.GET_PROPERTY and r(1) in (X["KEY_MIDI_PORT"], X["KEY_MIDI_CH"]):   # a track's MIDI out port / channel
             port, ch = getattr(self, "dest", (1, 3))
-            self.ret(port if r(1) == 0x0F else ch)
+            self.ret(port if r(1) == X["KEY_MIDI_PORT"] else ch)
         elif a == S.FIND_TRACK:                                     # find track -> handle
             self.model_calls = getattr(self, "model_calls", 0) + 1
             w32(u, r(2), 0x77); self.ret(1)
@@ -343,9 +349,9 @@ class ExtRows(unittest.TestCase):
         self.assertEqual([cstr(g.u, r32(g.u, r32(g.u, REG + k[5] * 32 + 8) + 4 * i)) for i in range(4)],
                          ["1 Oct", "2 Oct", "3 Oct", "4 Oct"])
         nm = lambda t: struct.unpack("<4B2HB3x", g.u.mem_read(self.CFGB + 12 + 8 * 232 + 12 * t, 12))
-        self.event(g, 0xCF, 0x4321, 0x4C, 250)                     # amount 25 %
-        self.event(g, 0xCF, 0x4321, k[5], 2)                       # Range: 3 Oct
-        self.event(g, 0xCF, 0x4321, k[4], 1)                       # Triggered
+        self.event(g, X["EV_ENCODER"], 0x4321, 0x4C, 250)                     # amount 25 %
+        self.event(g, X["EV_ENCODER"], 0x4321, k[5], 2)                       # Range: 3 Oct
+        self.event(g, X["EV_ENCODER"], 0x4321, k[4], 1)                       # Triggered
         self.assertEqual(nm(2)[3:], (1, 0, 250, 2), "restart, rate, amount, range on track 2")
         self.assertEqual(nm(0)[5], 0, "other tracks untouched")
         self.assertEqual(r32(g.u, self.CFGB + 8) & 1, 0, "seq even (M7 re-reads)")
@@ -353,16 +359,16 @@ class ExtRows(unittest.TestCase):
     def test_lfo_edit_goes_to_the_selected_track(self):
         g = self.rig(track=2)
         self.event(g, 0x10F1)                                       # LFO 1
-        self.event(g, 0xCF, 0x4321, 0x4A, 4)                        # Shape = Sine
+        self.event(g, X["EV_ENCODER"], 0x4321, 0x4A, 4)                        # Shape = Sine
         self.assertEqual(self.lfo(g, 2, 0)[0], 4)
         self.assertEqual(self.lfo(g, 0, 0)[0], 0, "other tracks untouched")
         self.assertEqual(r32(g.u, self.CFGB + 8), 4, "seq even, moved on (M7 re-reads)")
         sync_key = [x for x in g.log if isinstance(x, tuple) and x[0] == "bar"][-1][2][2]
-        self.event(g, 0xCF, 0x4321, sync_key, 1)                    # Beat Sync: On
+        self.event(g, X["EV_ENCODER"], 0x4321, sync_key, 1)                    # Beat Sync: On
         bars = [x for x in g.log if isinstance(x, tuple) and x[0] == "bar"]
         self.assertEqual(bars[-1][2][1], 0x4F, "synced: the Sync Rate list replaces Rate")
         self.assertEqual(bars[-1][3][2], 1, "list index On (v3.46 wrote 1000: blank after a page change)")
-        self.event(g, 0xCF, 0x4321, 0x4F, 10)                       # 1/16
+        self.event(g, X["EV_ENCODER"], 0x4321, 0x4F, 10)                       # 1/16
         self.assertEqual(self.lfo(g, 2, 0)[1:3], (1, 10))
 
     def test_envelope_row_has_loop(self):
@@ -372,16 +378,16 @@ class ExtRows(unittest.TestCase):
         loop_key = bars[-1][2][4]
         self.assertEqual(bars[-1][2][:4], [0x1E, 0x1F, 0x20, 0x21])
         self.assertEqual(cstr(g.u, r32(g.u, REG + loop_key * 32 + 4)), "Loop")
-        self.event(g, 0xCF, 0x4321, 0x1E, 250)
-        self.event(g, 0xCF, 0x4321, loop_key, 33)                    # Forever
+        self.event(g, X["EV_ENCODER"], 0x4321, 0x1E, 250)
+        self.event(g, X["EV_ENCODER"], 0x4321, loop_key, 33)                    # Forever
         self.assertEqual(self.env(g, 1, 0), (250, 0, 0, 0, 33))
 
     def test_main_row_and_other_keys_stay_stocks(self):
         g = self.rig()
-        self.assertEqual(self.event(g, 0xCF, 0x4321, 0x0F, 2), 1, "Main: stock handles MIDI out port")
+        self.assertEqual(self.event(g, X["EV_ENCODER"], 0x4321, 0x0F, 2), 1, "Main: stock handles MIDI out port")
         self.assertIn("stock-event", g.log)
         self.event(g, 0x10F1)
-        self.assertEqual(self.event(g, 0xCF, 0x4321, 0x0F, 2), 1, "a key not in our row: stock")
+        self.assertEqual(self.event(g, X["EV_ENCODER"], 0x4321, 0x0F, 2), 1, "a key not in our row: stock")
 
     def test_header_button_only_on_the_external_page(self):
         g = self.rig()
@@ -452,7 +458,7 @@ class ModMatrix(unittest.TestCase):
         g = self.open(self.rig())
         w32(g.u, self.MXV + 0x86B5C, 3)                             # row 4 selected
         for key, val in ((S.KEY_MX_FIRST + 2, 2), (S.KEY_MX_FIRST + 3, (-250) & 0xFFFFFFFF), (S.KEY_MX_FIRST, 6)):   # Source 2 = LFO 2, Amount 2, Source 1 = Pressure
-            g.u.mem_write(ExtRows.EV, struct.pack("<4I", 0xCF, self.CTX, key, val))
+            g.u.mem_write(ExtRows.EV, struct.pack("<4I", X["EV_ENCODER"], self.CTX, key, val))
             g.call(S.MX_EDIT, self.MXV, ExtRows.EV)
         t, n, s1, s2, s3, a1, a2, a3 = self.dest(g, 3)
         self.assertEqual((s1, s2, a2), (6, 2, -250), "Pressure, LFO 2 at -25 %")
@@ -483,12 +489,12 @@ class ModMatrix(unittest.TestCase):
         self.assertEqual(names[:4], ["None", "Pitch Bend", "Aftertouch", "Mod Wheel"])
         self.assertEqual(cstr(g.u, r32(g.u, labels + 4 * 13)), "CC 3", "numbered part: CC 0 (Bank), 1, 2 are not repeated")
         self.assertEqual(cstr(g.u, r32(g.u, labels + 4 * 120)), "CC 119", "last: CC 119 (no channel-mode messages)")
-        g.u.mem_write(ExtRows.EV, struct.pack("<4I", 0xCF, self.CTX, dest_key, 9))   # Cutoff
+        g.u.mem_write(ExtRows.EV, struct.pack("<4I", X["EV_ENCODER"], self.CTX, dest_key, 9))   # Cutoff
         self.assertEqual(g.call(S.MX_EVENT, self.MXV, ExtRows.EV), 0, "handled")
         self.assertEqual(self.dest(g, 0)[:2], (1, 74))
         self.assertEqual(cstr(g.u, self.MXV + 0x8AE04), "Cutoff")
         self.assertEqual(g.u.mem_read(self.MXV + 0x8ADBC, 1)[0], 74, "CC column")
-        g.u.mem_write(ExtRows.EV, struct.pack("<4I", 0xCF, self.CTX, dest_key, 1))   # Pitch Bend
+        g.u.mem_write(ExtRows.EV, struct.pack("<4I", X["EV_ENCODER"], self.CTX, dest_key, 1))   # Pitch Bend
         g.call(S.MX_EVENT, self.MXV, ExtRows.EV)
         self.assertEqual(self.dest(g, 0)[0], 2)
         self.assertEqual(g.u.mem_read(self.MXV + 0x8ADBC, 1)[0], 0, "no CC number")
@@ -499,7 +505,7 @@ class ModMatrix(unittest.TestCase):
         g = self.open(self.rig())
         w32(g.u, self.MXV + 0x8AC44, 0x7777)                       # stock re-set the context
         w32(g.u, self.MXV + 0x86B5C, 2)
-        g.u.mem_write(ExtRows.EV, struct.pack("<4I", 0xCF, 0x7777, S.KEY_MX_FIRST, 1))   # Source 1 = LFO 1
+        g.u.mem_write(ExtRows.EV, struct.pack("<4I", X["EV_ENCODER"], 0x7777, S.KEY_MX_FIRST, 1))   # Source 1 = LFO 1
         g.log.clear(); g.call(S.MX_EDIT, self.MXV, ExtRows.EV)
         self.assertNotIn(("stock", S.MX_EDIT + 4), g.log)
         self.assertEqual(self.dest(g, 2)[2], 1, "stored")
@@ -509,7 +515,7 @@ class ModMatrix(unittest.TestCase):
     def test_a_synths_rows_are_not_ours(self):
         g = self.open(self.rig())
         g.u.mem_write(self.MXV + 0x8AC50, struct.pack("<H", 0x2))  # stock rebuilt rows for a synth
-        g.u.mem_write(ExtRows.EV, struct.pack("<4I", 0xCF, self.CTX, S.KEY_MX_FIRST, 1))
+        g.u.mem_write(ExtRows.EV, struct.pack("<4I", X["EV_ENCODER"], self.CTX, S.KEY_MX_FIRST, 1))
         g.log.clear(); g.call(S.MX_EDIT, self.MXV, ExtRows.EV)
         self.assertIn(("stock", S.MX_EDIT + 4), g.log)
 
@@ -532,6 +538,114 @@ class ModMatrix(unittest.TestCase):
         g.log.clear(); g.call(S.MX_BAR, self.MXV)
         rng = [x for x in g.log if x[0] == "range"]
         self.assertEqual((rng[-1][1], rng[-1][3], rng[-1][4]), (7, 0, 120), "slot 8: all 121 destinations (<= 128)")
+
+
+class StepWitness(unittest.TestCase):
+    """P3: build.py refuses a stock image whose code no longer says what the step code assumes (step_witness.py): every
+    view field, slot size, event id and key named in m4_step.c / m4_holdstep.c is read back from stock's code at every
+    build. It must pass on this base and refuse one mutant of the stock image (or of the table) per check, with the
+    message that names the moved value. The grep gate refuses a 1.6.x literal left in the step C."""
+    @classmethod
+    def setUpClass(cls):
+        import build, step_witness
+        cls.b, cls.w = build, step_witness
+        cls.callers = build.BASE_SETTINGS[S.module].get("doc_read_callers")
+        cls.got = step_witness.check(STOCK, S, cls.callers)
+
+    def refused(self, img=None, s=None, callers="same"):
+        with self.assertRaises(SystemExit) as e:
+            self.w.check(STOCK if img is None else img, s or S, self.callers if callers == "same" else callers)
+        return str(e.exception)
+
+    def find(self, fn, n, rx):
+        c = self.w.Code(STOCK, S.label)
+        for i in c.ins(fn, n):
+            m = re.fullmatch(rx, c.txt(i))
+            if m:
+                return i.address, m
+        self.fail(f"{rx!r} not in {fn:#x}..{fn + n:#x}")
+
+    def patched(self, at, src, img=None):
+        img = bytearray(STOCK if img is None else img)
+        code = self.b.asm(src, at)
+        img[at - BASE:at - BASE + len(code)] = code
+        return bytes(img)
+
+    def bump(self, fn, n, rx, fmt, d):
+        """Stock with the first instruction matching rx in [fn, fn + n) re-assembled with its immediate + d."""
+        at, m = self.find(fn, n, rx)
+        return self.patched(at, fmt.format(int(m.group(1), 0) + d))
+
+    def word(self, at, v, img=None):
+        img = bytearray(STOCK if img is None else img)
+        struct.pack_into("<H", img, at - BASE, v)
+        return bytes(img)
+
+    def test_passes_on_this_base_with_the_table_and_the_record(self):
+        for n in self.w.TABLE_NAMES:
+            self.assertEqual(self.got[n], getattr(S, n), n)
+            if n in X:
+                self.assertEqual(self.got[n], X[n], f"{n}: expected_values (the independent record)")
+
+    def test_moved_view_fields_are_refused(self):
+        cases = [
+            ("DRUM_V_CONTAINER", self.bump(S.SNAPSHOT, 0x10, r"ldr\.w r3, \[r3, #(0x[0-9a-f]+)\]", "ldr.w r3, [r3, #{:#x}]", 4)),
+            ("DRUM_V_TAB", self.bump(S.DRUM_SET_TAB, 0x10, r"strb\.w r1, \[r3, #(0x[0-9a-f]+)\]", "strb.w r1, [r3, #{:#x}]", 1)),
+            ("DRUM_V_HELD", self.bump(S.STEP_PRESS, 0x40, r"adds r1, #(0x[0-9a-f]+|\d+)", "adds r1, #{:#x}", 1)),
+            ("DRUM_V_SEQ", self.bump(S.DRUM_ENCODER, 8, r"ldr\.w r3, \[r3, #(0x[0-9a-f]+)\]", "ldr.w r3, [r3, #{:#x}]", 4)),
+            ("DRUM_V_DEF_OFFSET", self.bump(S.STEP_EDIT_OFFSET, 0x110, r"str\.w r7, \[r5, #(0x[0-9a-f]+)\]", "str.w r7, [r5, #{:#x}]", 4)),
+            ("DRUM_V_DEF_VEL", self.bump(S.STEP_DEFAULTS_READ, 8, r"ldrb\.w r1, \[r2, #(0x[0-9a-f]+)\]", "ldrb.w r1, [r2, #{:#x}]", 4)),
+            ("SLOT_STRIDE", self.bump(S.BAR_TEXT, 0x20, r"mov\.w r3, #(0x[0-9a-f]+)", "mov.w r3, #{:#x}", 8)),
+            ("PIANO_V_SEQMODE", self.bump(S.PIANO_HEADER, 0x100, r"ldrb\.w r3, \[r3, #(0x[0-9a-f]+)\]", "ldrb.w r3, [r3, #{:#x}]", 2)),
+        ]
+        for name, img in cases:
+            with self.subTest(name=name):
+                self.assertIn(name, self.refused(img))
+
+    def test_moved_event_ids_are_refused(self):
+        enc = self.bump(S.DRUM_EVENT, 0xA0, rf"cmp r3, #({X['EV_ENCODER']:#x})", "cmp r3, #{:#x}", 2)
+        self.assertIn("EV_ENCODER", self.refused(enc))
+        tab = self.bump(S.PIANO_EVENT, 0x60, rf"subs r3, #({X['EV_TAB_EVENT']:#x})", "subs r3, #{:#x}", 1)
+        self.assertIn("EV_TAB_EVENT", self.refused(tab))
+
+    def test_stock_taking_our_slots_is_refused(self):
+        drum = S.M4_DATA_INIT + S.DRUM_KEYS - 0x30000000 + 2 * 5
+        self.assertIn("slots 5-8 must be empty", self.refused(self.word(drum, 0x1C5)))
+        note = self.got["NOTE_KEYTAB"] + 2 * self.w.PIANO_SLOT
+        self.assertIn("note-edit key table", self.refused(self.word(note, 0x1C5)))
+        for t in self.got["SEQ_KEYTABS"]:
+            with self.subTest(table=hex(t)):
+                at = S.M4_DATA_INIT + t - 0x30000000 + 2 * self.w.AT_SLOT_OUT
+                self.assertIn("AT Rec / AT Out", self.refused(self.word(at, 0x1C5)))
+
+    def test_copied_constants_are_refused_when_stock_changes_them(self):
+        self.assertIn("offset clamp", self.refused(self.bump(S.STEP_EDIT_OFFSET, 0x80, r"cmp\.w r7, #(0x1d6)", "cmp.w r7, #{:#x}", 2)))
+        self.assertIn("memset(FIL", self.refused(self.bump(S.DOC_READ, 0x20, r"movs r2, #(0x58)", "movs r2, #{:#x}", 4)))
+
+    def test_a_new_document_reader_is_refused(self):
+        self.assertIn("DOC_READ has", self.refused(callers=self.callers + 1))
+
+    def test_table_values_are_refused_when_stock_disagrees(self):
+        class Over:
+            def __init__(o, **kw): o.kw, o.label, o.module = kw, S.label, S.module
+            def __getattr__(o, n): return o.kw[n] if n in o.kw else getattr(S, n)
+        self.assertIn("DRUM_V_PAD: the table has", self.refused(s=Over(DRUM_V_PAD=X["DRUM_V_PAD"] + 4)))
+        self.assertIn("MODEL_WORK: the table has", self.refused(s=Over(MODEL_WORK=X["MODEL_WORK"] - 0x1C)))
+        self.assertIn("CLAIM_TOP", self.refused(s=Over(CLAIM_TOP=S.REG_KEYS + 1)))
+        self.assertIn("ACT_STRIKE", self.refused(s=Over(ACT_STRIKE=self.got["ACT_BOUND"])))
+        self.assertIn("KEY_MIDI_CH", self.refused(s=Over(KEY_MIDI_CH=0x11)))
+
+    def test_grep_gate_refuses_a_literal_view_offset(self):
+        import tempfile, shutil
+        here = Path(__file__).resolve().parent
+        self.assertEqual(self.w.grep_gate(here), [], "the step C names every stock view field")
+        self.assertEqual(self.w.check_c_constants(here), [])
+        with tempfile.TemporaryDirectory() as d:
+            for name in self.w.C_SOURCES:
+                shutil.copy(here / name, Path(d) / name)
+            src = (Path(d) / "m4_holdstep.c").read_text()
+            (Path(d) / "m4_holdstep.c").write_text(src.replace("S_DRUM_V_HELD + i * 4", "0x11420 + i * 4", 1))
+            self.assertTrue(any("m4_holdstep.c" in b for b in self.w.grep_gate(Path(d))))
 
 
 class SaveLoad(unittest.TestCase):
@@ -675,11 +789,11 @@ class Piano(unittest.TestCase):
         g = Rig(); g.notes = [note(2, nid=9)]
         g.call(PIANO_HEADER, VIEW)
         self.assertIn("stock-header", g.log)
-        key = struct.unpack("<H", g.u.mem_read(VIEW + 0x11BCC0 + 12, 2))[0]
+        key = struct.unpack("<H", g.u.mem_read(VIEW + X["PIANO_SLOT_KEYS"] + 12, 2))[0]
         self.assertEqual(key, CLAIMED[0])
         self.assertIn(("slot", CLAIMED[0], 0), g.log)
         ev = 0x20100000
-        g.u.mem_write(ev, struct.pack("<5I", 0xCF, 0, key, 3, 0))
+        g.u.mem_write(ev, struct.pack("<5I", X["EV_ENCODER"], 0, key, 3, 0))
         g.log.clear()
         g.u.reg_write(UC_ARM_REG_R1, ev)
         self.assertEqual(g.call(PIANO_EVENT, VIEW, ev), 0)
@@ -689,7 +803,7 @@ class Piano(unittest.TestCase):
     def test_other_piano_events_go_to_stock(self):
         g = Rig(); g.call(PIANO_HEADER, VIEW)
         ev = 0x20100000
-        g.u.mem_write(ev, struct.pack("<5I", 0xCF, 0, S.KEY_DRUM_STEP_PARAM, 3, 0))
+        g.u.mem_write(ev, struct.pack("<5I", X["EV_ENCODER"], 0, S.KEY_DRUM_STEP_PARAM, 3, 0))
         g.u.reg_write(UC_ARM_REG_SP, STACK)
         g.u.reg_write(UC_ARM_REG_R0, VIEW); g.u.reg_write(UC_ARM_REG_R1, ev)
         g.u.emu_start(PIANO_EVENT | 1, PIANO_EVENT + 4, count=200000)
@@ -703,16 +817,16 @@ class AtSettings(unittest.TestCase):
 
     def rig(self, selected=2):
         g = Rig(); g.selected = selected; g.dest = (1, 3)
-        g.u.mem_write(VIEW + 0x125DAC, b"\x01")                 # Sequence view (not note edit)
+        g.u.mem_write(VIEW + X["PIANO_V_SEQMODE"], b"\x01")                 # Sequence view (not note edit)
         g.call(PIANO_HEADER, VIEW)
         return g
 
     def slot_key(self, g, s):
-        return struct.unpack("<H", g.u.mem_read(VIEW + 0x11BCC0 + 2 * s, 2))[0]
+        return struct.unpack("<H", g.u.mem_read(VIEW + X["PIANO_SLOT_KEYS"] + 2 * s, 2))[0]
 
     def turn(self, g, key, value):
         ev = 0x20100000
-        g.u.mem_write(ev, struct.pack("<5I", 0xCF, 0, key, value, 0))
+        g.u.mem_write(ev, struct.pack("<5I", X["EV_ENCODER"], 0, key, value, 0))
         g.log.clear()
         return g.call(PIANO_EVENT, VIEW, ev)
 
@@ -776,7 +890,7 @@ class Defaults(unittest.TestCase):
 
     def rig(self, notes, selected=()):
         g = Rig(); g.notes = notes; g.selected_steps = set(selected)
-        w32(g.u, VIEW + 0x114C0, 100); w32(g.u, VIEW + 0x114C4, 0); w32(g.u, VIEW + 0x114C8, 0)
+        w32(g.u, VIEW + X["DRUM_V_DEF_VEL"], 100); w32(g.u, VIEW + X["DRUM_V_DEF_PROB"], 0); w32(g.u, VIEW + X["DRUM_V_DEF_OFFSET"], 0)
         return g
 
     def vel(self, n): return n[4] >> 16
@@ -785,7 +899,7 @@ class Defaults(unittest.TestCase):
         g = self.rig([note(0, nid=1), note(1, nid=2), note(2, vel=80, nid=3),
                       note(3, vel=60, word=step_make(locks=1), nid=4), note(4, pad=3, nid=5)])
         g.call(self.VEL, VIEW, 90)
-        self.assertEqual(r32(g.u, VIEW + 0x114C0), 90, "stock set the default")
+        self.assertEqual(r32(g.u, VIEW + X["DRUM_V_DEF_VEL"]), 90, "stock set the default")
         self.assertEqual([self.vel(n) for n in g.notes], [90, 90, 80, 60, 100])
         self.assertEqual([locks(n[5]) for n in g.notes], [0, 0, 1, 1, 0], "recorded 80 got locked, other pad untouched")
         self.assertIn("publish", g.log)
@@ -809,7 +923,7 @@ class Defaults(unittest.TestCase):
     def test_stock_field_reset_does_not_lock_the_steps(self):
         # the v3.4 device bug: steps at 80, stock reset its field to 100, encoder turned
         g = self.rig([note(0, vel=80, nid=1), note(1, vel=80, nid=2), note(2, vel=50, nid=3)])
-        w32(g.u, VIEW + 0x114C0, 100)
+        w32(g.u, VIEW + X["DRUM_V_DEF_VEL"], 100)
         g.call(self.VEL, VIEW, 90)
         self.assertEqual([self.vel(n) for n in g.notes], [90, 90, 50])
         self.assertEqual([locks(n[5]) for n in g.notes], [0, 0, 1])
@@ -828,36 +942,36 @@ class Defaults(unittest.TestCase):
         g = self.rig([note(0, vel=60, word=step_make(locks=1), nid=1), note(1, vel=40, word=step_make(locks=1), nid=2)])
         g.call(self.VEL, VIEW, 77)
         self.assertEqual([self.vel(n) for n in g.notes], [60, 40], "locked steps keep theirs")
-        w32(g.u, VIEW + 0x114C0, 100); g.drum_header()          # stock's reset, then the header
-        self.assertEqual(r32(g.u, VIEW + 0x114C0), 77, "the default you set")
-        w32(g.u, VIEW + 0x11400, 5); w32(g.u, VIEW + 0x114C0, 100); g.drum_header()
-        self.assertEqual(r32(g.u, VIEW + 0x114C0), 100, "another pad: not this pad's default")
-        w32(g.u, VIEW + 0x11400, 2); w32(g.u, VIEW + 0x113E4, 0x99); w32(g.u, VIEW + 0x114C0, 100); g.drum_header()
-        self.assertEqual(r32(g.u, VIEW + 0x114C0), 100, "another sequence: not this one's default")
+        w32(g.u, VIEW + X["DRUM_V_DEF_VEL"], 100); g.drum_header()          # stock's reset, then the header
+        self.assertEqual(r32(g.u, VIEW + X["DRUM_V_DEF_VEL"]), 77, "the default you set")
+        w32(g.u, VIEW + X["DRUM_V_PAD"], 5); w32(g.u, VIEW + X["DRUM_V_DEF_VEL"], 100); g.drum_header()
+        self.assertEqual(r32(g.u, VIEW + X["DRUM_V_DEF_VEL"]), 100, "another pad: not this pad's default")
+        w32(g.u, VIEW + X["DRUM_V_PAD"], 2); w32(g.u, VIEW + X["DRUM_V_SEQ"], 0x99); w32(g.u, VIEW + X["DRUM_V_DEF_VEL"], 100); g.drum_header()
+        self.assertEqual(r32(g.u, VIEW + X["DRUM_V_DEF_VEL"]), 100, "another sequence: not this one's default")
 
     def test_unlocked_steps_still_set_the_default(self):
         g = self.rig([note(0, vel=60, word=step_make(locks=1), nid=1)])
         g.call(self.VEL, VIEW, 77)
         g.notes.append(note(2, vel=50, nid=2))                 # an unlocked step at 50
-        w32(g.u, VIEW + 0x114C0, 100); g.drum_header()
-        self.assertEqual(r32(g.u, VIEW + 0x114C0), 50, "the notes win while any step is unlocked")
+        w32(g.u, VIEW + X["DRUM_V_DEF_VEL"], 100); g.drum_header()
+        self.assertEqual(r32(g.u, VIEW + X["DRUM_V_DEF_VEL"]), 50, "the notes win while any step is unlocked")
 
     def test_switching_pad_loads_its_defaults(self):
         g = self.rig([note(0, vel=80, nid=1), note(1, vel=80, nid=2), note(2, vel=50, nid=3),
                       note(3, vel=30, word=step_make(locks=1), nid=4), note(0, pad=5, vel=64, nid=5)])
         g.drum_header()
-        self.assertEqual(r32(g.u, VIEW + 0x114C0), 80, "most common unlocked value on pad 2")
-        w32(g.u, VIEW + 0x11400, 5); g.drum_header()
-        self.assertEqual(r32(g.u, VIEW + 0x114C0), 64)
-        w32(g.u, VIEW + 0x114C0, 100); g.drum_header()
-        self.assertEqual(r32(g.u, VIEW + 0x114C0), 64, "stock's reset of its field is corrected from the notes")
+        self.assertEqual(r32(g.u, VIEW + X["DRUM_V_DEF_VEL"]), 80, "most common unlocked value on pad 2")
+        w32(g.u, VIEW + X["DRUM_V_PAD"], 5); g.drum_header()
+        self.assertEqual(r32(g.u, VIEW + X["DRUM_V_DEF_VEL"]), 64)
+        w32(g.u, VIEW + X["DRUM_V_DEF_VEL"], 100); g.drum_header()
+        self.assertEqual(r32(g.u, VIEW + X["DRUM_V_DEF_VEL"]), 64, "stock's reset of its field is corrected from the notes")
 
 
 class StrikeVelocity(unittest.TestCase):
     STRIKE = D2 + 0x960
 
     def rig(self, base=0):
-        g = Rig(); w32(g.u, VIEW + 0x114C0, 100); w32(g.u, VIEW + 0x113F4, base)
+        g = Rig(); w32(g.u, VIEW + X["DRUM_V_DEF_VEL"], 100); w32(g.u, VIEW + X["DRUM_V_FIRST"], base)
         g.u.mem_write(S.MODEL + S.MODEL_PAGE, bytes([0x27])); w32(g.u, S.HEADER_ROOT, S.HEADER_ROOT_VTABLE)
         StrikeButton().generate(g)                    # first UI tick: per-pad state exists before any press
         return g
@@ -929,16 +1043,18 @@ class StrikeVelocity(unittest.TestCase):
         self.assertEqual(g.notes, [], "removed, and the strike didn't create anything")
 
     def test_scrolled_view_uses_the_absolute_step(self):
-        g = self.rig(base=16); w32(g.u, VIEW + 0x11404, 16)          # bank 16 shown (pads = steps 16..31)
+        g = self.rig(base=16); w32(g.u, VIEW + X["DRUM_V_STEP_OFFSET"], 16)          # bank 16 shown (pads = steps 16..31)
         self.strike(g, 1, 64, pad=3)
         self.tap(g, 3)
         self.assertEqual([(n[1] // 960, n[4] >> 16) for n in g.notes], [(19, 64)])
 
+    @unittest.skipUnless(S.has("DRUM_MENU_SITE") and S.has("DRUM_MENU_TABLE"), "the drum menu entries are not reviewed on this base")
     def test_drum_menu_is_stock(self):
         stock = Path(sys.argv[1]).read_bytes()
         for a, n in ((S.DRUM_MENU_SITE, 2), (S.DRUM_MENU_TABLE, 20)):
             self.assertEqual(IMG[a - BASE:a - BASE + n], stock[a - BASE:a - BASE + n], hex(a))
 
+@unittest.skipUnless(NMOD, NO_NMOD)
 class NoteModSeq(unittest.TestCase):
     """F5 N2 (v3.62): a "Note Mod" button on the SEQ page (any track) swaps the bar to
     Note Mod's six encoders: piano roll slots 1-6, drum Step view slots 3-8."""
@@ -961,7 +1077,7 @@ class NoteModSeq(unittest.TestCase):
         return g.call(handler, VIEW, self.EV)
 
     def piano_keys(self, g):
-        return [struct.unpack("<H", g.u.mem_read(VIEW + 0x11BCC0 + 2 * s, 2))[0] for s in range(6)]
+        return [struct.unpack("<H", g.u.mem_read(VIEW + X["PIANO_SLOT_KEYS"] + 2 * s, 2))[0] for s in range(6)]
 
     def test_mode_belongs_to_one_track(self):
         g = self.rig(track=2)
@@ -1007,19 +1123,19 @@ class NoteModSeq(unittest.TestCase):
 
     def test_piano_bar_shows_note_mod_and_edits_the_track(self):
         g = self.rig()
-        g.u.mem_write(VIEW + 0x113E0, b"")                       # a piano view object, not the drum Step view
+        g.u.mem_write(VIEW + X["DRUM_V_TAB"], b"")                       # a piano view object, not the drum Step view
         self.assertEqual(self.press(g, PIANO_EVENT), 0, "handled")
         g.log.clear(); g.call(PIANO_HEADER, VIEW)
-        keys = [struct.unpack("<H", g.u.mem_read(VIEW + 0x11BCC0 + 2 * s, 2))[0] for s in range(6)]
+        keys = [struct.unpack("<H", g.u.mem_read(VIEW + X["PIANO_SLOT_KEYS"] + 2 * s, 2))[0] for s in range(6)]
         self.assertEqual(keys, self.NM_KEYS)
         self.assertIn(("title", "Range"), g.log)
         self.assertIn(("Note Mod", 1, 0x10F3), StrikeButton().generate(g)[1], "lit")
-        g.u.mem_write(self.EV, struct.pack("<5I", 0xCF, 0, 0x4C, 500, 0))
+        g.u.mem_write(self.EV, struct.pack("<5I", X["EV_ENCODER"], 0, 0x4C, 500, 0))
         self.assertEqual(g.call(PIANO_EVENT, VIEW, self.EV), 0)
         self.assertEqual(self.nm(g, 2)[5], 500, "track 2: Depth 50 %")
         self.assertEqual(self.nm(g, 0)[5], 0)
         self.press(g, PIANO_EVENT); g.call(PIANO_HEADER, VIEW)
-        self.assertNotEqual(struct.unpack("<H", g.u.mem_read(VIEW + 0x11BCC0, 2))[0], 0x4A, "off: stock's bar again")
+        self.assertNotEqual(struct.unpack("<H", g.u.mem_read(VIEW + X["PIANO_SLOT_KEYS"], 2))[0], 0x4A, "off: stock's bar again")
 
     def test_drum_step_bar_uses_slots_3_to_8_and_restores_stocks_keys(self):
         g = self.rig(kind=0x0E); g.drum_header()
@@ -1033,6 +1149,24 @@ class NoteModSeq(unittest.TestCase):
         self.assertEqual(self.nm(g, 2)[6], 3)
         self.press(g, S.DRUM_EVENT); g.drum_header()
         self.assertEqual(struct.unpack("<8H", g.u.mem_read(S.DRUM_KEYS, 16)), before, "stock's keys back")
+
+
+@unittest.skipIf(NMOD, "this build has nmod: NoteModSeq covers the button")
+class NoteModHidden(unittest.TestCase):
+    """P3 (1.7.1, nmod left out): no Note Mod button on either SEQ page, and its action id changes no bar."""
+    def test_no_button_on_either_seq_page(self):
+        for kind, page in ((0x0E, 0x27), (0x0E, 0x17), (0x10, 0x17)):
+            g = NoteModSeq.rig(NoteModSeq(), kind); g.drum_header()
+            g.u.mem_write(S.MODEL + S.MODEL_PAGE, bytes([page]))
+            self.assertNotIn(S.ACT_NM, [r[2] for r in StrikeButton().generate(g)[1]], (hex(kind), hex(page)))
+
+    def test_its_action_leaves_the_bars_alone(self):
+        t = NoteModSeq(); g = t.rig(kind=0x0E); g.drum_header()
+        before = struct.unpack("<8H", g.u.mem_read(S.DRUM_KEYS, 16))
+        t.press(g, S.DRUM_EVENT); g.drum_header()
+        self.assertEqual(struct.unpack("<8H", g.u.mem_read(S.DRUM_KEYS, 16)), before, "drum Step keys unchanged")
+        t.press(g, PIANO_EVENT); g.call(PIANO_HEADER, VIEW)
+        self.assertNotEqual(t.piano_keys(g), t.NM_KEYS, "piano bar is stock's")
 
 
 class StrikeButton(unittest.TestCase):
@@ -1091,7 +1225,7 @@ class StrikeButton(unittest.TestCase):
         self.assertEqual(g.call(S.DRUM_EVENT, VIEW, ev), 0, "handled")
         self.assertEqual(self.generate(g)[1][4], ("Strike Vel", 0, 0x10F0), "outline off")
         sv = StrikeVelocity(); sv.STRIKE = D2 + 0x960
-        w32(g.u, VIEW + 0x114C0, 100); sv.strike(g, 1, 37); sv.tap(g, 4)
+        w32(g.u, VIEW + X["DRUM_V_DEF_VEL"], 100); sv.strike(g, 1, 37); sv.tap(g, 4)
         self.assertEqual(g.notes[-1][4] >> 16, 100, "off: tapped step gets the default")
         g.call(S.DRUM_EVENT, VIEW, ev)
         self.assertEqual(self.generate(g)[1][4][1], 1, "on again")
@@ -1182,8 +1316,8 @@ class StrikeInsert(unittest.TestCase):
         g = self.rig(0x01)                                        # melodic track
         self.insert(g, note(2, nid=0), 10000, caller=S.SEQ_PAGE_INSERT)
         magic, n, nz, last = struct.unpack("<4I", g.u.mem_read(D2 + 0x1D50, 16))
-        if S.module == "stock_161":
-            self.assertEqual(magic, 0, "1.6.1 builds have no recorded-word log (byte-identical v3.72)")
+        if S.module in ("stock_161", "stock_171"):   # 1.7.1: no new runtime diagnostics (BE_REC_WORD_LOG is 1.6.8's)
+            self.assertEqual(magic, 0, "no recorded-word log on this base (1.6.1: byte-identical v3.72; 1.7.1: not built)")
             return
         self.assertEqual((magic, n, nz), (0x31574352, 0, 0), "a Sequence-page insert is not a recorded note")
         self.insert(g, note(3, nid=0), 10010, caller=S.MEL_NOTE_ON)

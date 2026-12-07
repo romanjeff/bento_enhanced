@@ -29,7 +29,6 @@
 #define B(p, o) (*(volatile u8 *)((u8 *)(p) + (o)))
 #define MODEL ((void *)S_MODEL)
 #define REGISTRY (*(volatile u32 *)S_REGISTRY)
-#define REG_KEYS S_REG_KEYS
 #define DRUM_KEYS ((volatile u16 *)S_DRUM_KEYS)   /* step view's 8 slot keys */
 #define UI_TICK_MS (*(volatile u32 *)S_UI_TICK_MS)
 
@@ -172,7 +171,7 @@ static int claim(void) {
     u32 r = REGISTRY;
     if (!r) return 0;
     u16 keys[SU_KEYS]; u32 n = 0;
-    for (u32 k = REG_KEYS - 1; k >= 0x100 && n < SU_KEYS; k--)
+    for (u32 k = S_CLAIM_TOP - 1; k >= 0x100 && n < SU_KEYS; k--)
         if (!H(r + k * 32, 0)) keys[n++] = (u16)k;
     if (n < SU_KEYS) return 0;
     for (u32 i = 0; i < SU_KEYS; i++) {
@@ -217,7 +216,7 @@ static u32 with_field(u32 w, u32 which, u32 v) {
 
 /* ---- drum step sequencer header and encoders ---------------------------- */
 
-static int drum_step_view(void *v) { return v && !B(v, 0x113E0) && W(v, 0x113E4) && W(v, 0x113DC); }
+static int drum_step_view(void *v) { return v && !B(v, S_DRUM_V_TAB) && W(v, S_DRUM_V_SEQ) && W(v, S_DRUM_V_CONTAINER); }
 
 /* ---- defaults + locks (velocity / probability / offset) ------------------
  * A pad's default (per clip) is the value its unlocked notes share; stock's
@@ -231,10 +230,10 @@ static int drum_step_view(void *v) { return v && !B(v, 0x113E0) && W(v, 0x113E4)
  *     the default, unlock where it equals it. */
 static int matches(void *v, const u32 *e);
 static void strike_init(void);
-static const u32 DEFAULT_AT[3] = {0x114C0u, 0x114C4u, 0x114C8u};
+static const u32 DEFAULT_AT[3] = {S_DRUM_V_DEF_VEL, S_DRUM_V_DEF_PROB, S_DRUM_V_DEF_OFFSET};
 
 static void publish(void *v) {
-    FN(PUBLISH, void (*)(void *, void *, void *))(MODEL, (u8 *)v + 0x113E4, (void *)W(v, 0x113DC));
+    FN(PUBLISH, void (*)(void *, void *, void *))(MODEL, (u8 *)v + S_DRUM_V_SEQ, (void *)W(v, S_DRUM_V_CONTAINER));
     FN(GRID, void (*)(void *))(v);
 }
 
@@ -259,8 +258,8 @@ static volatile ParamLog *param_log(void) {
 }
 __attribute__((used, retain)) void param_post(void *v, u32 f, u32 old) {
     if (f >= 3 || !drum_step_view(v)) return;
-    void *container = (void *)W(v, 0x113DC);
-    u32 pad = W(v, 0x11400), dflt = W(v, DEFAULT_AT[f]), bit = LOCK_BIT[f], e[6], changed = 0;
+    void *container = (void *)W(v, S_DRUM_V_CONTAINER);
+    u32 pad = W(v, S_DRUM_V_PAD), dflt = W(v, DEFAULT_AT[f]), bit = LOCK_BIT[f], e[6], changed = 0;
     u32 followed = 0, locked = 0, skipped = 0;
     int selected = FN(ANY_SELECTED, int (*)(void *))(v);
     volatile ParamLog *pl = param_log();
@@ -303,8 +302,8 @@ __attribute__((used, retain)) void param_post(void *v, u32 f, u32 old) {
  * 0x0815CDB2, e.g. on returning to the view), so they can't hold our state:
  * the default is recomputed from the notes and copied into stock's field. */
 static int pad_default(void *v, u32 f, u32 *out) {
-    void *container = (void *)W(v, 0x113DC);
-    u32 pad = W(v, 0x11400), e[6], any = 0;
+    void *container = (void *)W(v, S_DRUM_V_CONTAINER);
+    u32 pad = W(v, S_DRUM_V_PAD), e[6], any = 0;
     u8 count[128];
     for (u32 i = 0; i < 128; i++) count[i] = 0;
     for (u32 j = 0; j < 511; j++) {
@@ -346,22 +345,22 @@ __attribute__((used, retain)) void step_header_before(void *v) {
 }
 
 __attribute__((used, retain)) void step_header_after(void *v) {
-    if (drum_step_view(v) && SU->ok && nm_mode()) { nm_slots(v, (u8 *)v + 0xEBF0, 2, 0); return; }
+    if (drum_step_view(v) && SU->ok && nm_mode()) { nm_slots(v, (u8 *)v + S_DRUM_BAR, 2, 0); return; }
     if (!drum_step_view(v) || !SU->ok || DRUM_KEYS[4] != SU->key[0]) return;
     u32 e[6] = {0};
     int has = FN(SNAPSHOT, int (*)(void *, u32 *))(v, e) && (e[0] & 0xFFu) == 1u;
-    void *bar = (u8 *)v + 0xEBF0;
+    void *bar = (u8 *)v + S_DRUM_BAR;
     for (u32 i = 0; i < 4; i++) {
-        void *slot = (u8 *)bar + 0x38 + (4 + i) * 0x468;
-        B(slot, 0x2C8) = 0;                                   /* clear an old text override */
+        void *slot = (u8 *)bar + S_BAR_SLOT0 + (4 + i) * S_SLOT_STRIDE;
+        B(slot, S_SLOT_TEXT_OVR) = 0;                                   /* clear an old text override */
         FN(SLOT_SET, void (*)(void *, u32, int, u32))(slot, SU->key[i], (int)field_value(has ? e[5] : 0, i), 1);
-        FN(SLOT_TITLE, void (*)(void *, const char *))((u8 *)slot + 0x3C8, TITLES[i]);
+        FN(SLOT_TITLE, void (*)(void *, const char *))((u8 *)slot + S_SLOT_TITLE_OFF, TITLES[i]);
         if (!has) FN(BAR_TEXT, void (*)(void *, u32, const char *))(bar, 4 + i, "--");
     }
 }
 
 static int matches(void *v, const u32 *e) {
-    if ((e[0] & 0xFFu) != 1u || (e[0] >> 16) != W(v, 0x11400)) return 0;
+    if ((e[0] & 0xFFu) != 1u || (e[0] >> 16) != W(v, S_DRUM_V_PAD)) return 0;
     int t = (int)e[1], q = t % 960;
     if (q > 480) q -= 960;
     return FN(STEP_MATCH, int (*)(void *, u32))(v, (u32)((t - q) / 960));
@@ -371,7 +370,7 @@ static void protect_release(void *v) {   /* same as m4_holdstep.c: no toggle on 
     u32 past = UI_TICK_MS - 1001u;
     if (!past) past = 0xFFFFFFFFu;
     for (u32 i = 0; i < 32; i++)
-        if (W(v, 0x11420 + i * 4)) W(v, 0x11420 + i * 4) = past;
+        if (W(v, S_DRUM_V_HELD + i * 4)) W(v, S_DRUM_V_HELD + i * 4) = past;
 }
 
 /* 1 = handled (ours), 0 = stock key. */
@@ -388,7 +387,7 @@ __attribute__((used, retain)) int step_encoder(void *v, u32 key, int value) {
     if (which == 4) return 0;
     if (!FN(ANY_SELECTED, int (*)(void *))(v)) return 1;
     protect_release(v);
-    void *container = (void *)W(v, 0x113DC);
+    void *container = (void *)W(v, S_DRUM_V_CONTAINER);
     u32 e[6], changed = 0;
     for (u32 j = 0; j < 511; j++) {
         if (!FN(NOTE_GET, int (*)(void *, u32, u32 *))(container, j, e)) break;
@@ -400,7 +399,7 @@ __attribute__((used, retain)) int step_encoder(void *v, u32 key, int value) {
         changed = 1;
     }
     if (changed) {
-        FN(PUBLISH, void (*)(void *, void *, void *))(MODEL, (u8 *)v + 0x113E4, container);
+        FN(PUBLISH, void (*)(void *, void *, void *))(MODEL, (u8 *)v + S_DRUM_V_SEQ, container);
         FN(GRID, void (*)(void *))(v);
     }
     FN(S_DRUM_HEADER, void (*)(void *))(v);   /* rebuild the header: shows the new values */
@@ -474,7 +473,7 @@ static volatile PadState *pads(void) {
 
 static void apply_strike(void *v, u32 *e, u32 vel) {
     u32 dflt;
-    if (!v || !pad_default(v, F_VEL, &dflt)) dflt = v ? W(v, 0x114C0) : 0u;
+    if (!v || !pad_default(v, F_VEL, &dflt)) dflt = v ? W(v, S_DRUM_V_DEF_VEL) : 0u;
     note_set(e, F_VEL, vel);
     u32 locks = step_locks(e[5]);
     e[5] = with_locks(e[5], vel != dflt ? locks | LOCK_VEL : locks & ~LOCK_VEL);
@@ -495,7 +494,7 @@ __attribute__((used, retain)) void strike_press(void *v, u32 pad) {
 static int stored_default(void *v, u32 f, u32 *out) {
     volatile PadState *ps = pads();
     if (!ps || f >= 3) return 0;
-    u32 seq = W(v, 0x113E4), pad = W(v, 0x11400);
+    u32 seq = W(v, S_DRUM_V_SEQ), pad = W(v, S_DRUM_V_PAD);
     for (u32 i = 0; i < 32; i++) {
         if (!(ps->defs[i].mask & (1u << f)) || ps->defs[i].seq != seq || ps->defs[i].pad != pad) continue;
         *out = f == F_VEL ? ps->defs[i].vel : f == F_PROB ? ps->defs[i].prob : (u32)(int)ps->defs[i].offs;
@@ -507,7 +506,7 @@ static int stored_default(void *v, u32 f, u32 *out) {
 static void store_default(void *v, u32 f, u32 val) {
     volatile PadState *ps = pads();
     if (!ps || f >= 3) return;
-    u32 seq = W(v, 0x113E4), pad = W(v, 0x11400), k = 32, free = 32, oldest = 0;
+    u32 seq = W(v, S_DRUM_V_SEQ), pad = W(v, S_DRUM_V_PAD), k = 32, free = 32, oldest = 0;
     for (u32 i = 0; i < 32; i++) {
         if (ps->defs[i].mask && ps->defs[i].seq == seq && ps->defs[i].pad == pad) { k = i; break; }
         if (!ps->defs[i].mask) { if (free == 32) free = i; }
@@ -549,7 +548,7 @@ __attribute__((used, retain)) u32 toggle_pre(void *v, u32 idx) {
         u32 d;
         ps->dflt[f] = pad_default(v, f, &d) ? d : W(v, DEFAULT_AT[f]);
     }
-    ps->dview = (u32)v; ps->dpad = W(v, 0x11400); ps->dvalid = 1;
+    ps->dview = (u32)v; ps->dpad = W(v, S_DRUM_V_PAD); ps->dvalid = 1;
     return had;
 }
 
@@ -557,7 +556,7 @@ __attribute__((used, retain)) u32 toggle_pre(void *v, u32 idx) {
  * into the note it just found: put the defaults worked out before the toggle back. */
 __attribute__((used, retain)) void toggle_defaults(void *v) {
     volatile PadState *ps = pads();
-    if (!ps || !ps->dvalid || ps->dview != (u32)v || ps->dpad != W(v, 0x11400)) return;
+    if (!ps || !ps->dvalid || ps->dview != (u32)v || ps->dpad != W(v, S_DRUM_V_PAD)) return;
     for (u32 f = 0; f < 3; f++) W(v, DEFAULT_AT[f]) = ps->dflt[f];
     ps->tl.filled++;
 }
@@ -570,18 +569,18 @@ __attribute__((used, retain)) void toggle_post(void *v, u32 idx, u32 had) {
         if (FN(STEP_HAS_NOTE, int (*)(void *, u32))(v, idx)) ps->tl.add_ok++;
         else {
             ps->tl.add_fail++;
-            ps->tl.last_fail = idx | (W(v, 0x11400) & 0xFFu) << 8 | ((ps->tl.inserts - ps->tl.ins0) & 0xFFu) << 16;
+            ps->tl.last_fail = idx | (W(v, S_DRUM_V_PAD) & 0xFFu) << 8 | ((ps->tl.inserts - ps->tl.ins0) & 0xFFu) << 16;
         }
     }
     ps->dvalid = 0;
-    u32 step = W(v, 0x113F4) + idx, pad = step - W(v, 0x11404), bit = 1u << (pad & 15u);
+    u32 step = W(v, S_DRUM_V_FIRST) + idx, pad = step - W(v, S_DRUM_V_STEP_OFFSET), bit = 1u << (pad & 15u);
     if (pad >= 16 || !(ps->pend & bit)) return;
     ps->pend &= (u16)~bit;
     if (had || UI_TICK_MS - ps->pend_ms > STRIKE_WINDOW_MS) return;
     u32 vel = STRIKES->vel[pad];
     if (!vel) return;
-    void *container = (void *)W(v, 0x113DC);
-    u32 drum = W(v, 0x11400), e[6];
+    void *container = (void *)W(v, S_DRUM_V_CONTAINER);
+    u32 drum = W(v, S_DRUM_V_PAD), e[6];
     for (u32 j = 0; j < 511; j++) {
         if (!FN(NOTE_GET, int (*)(void *, u32, u32 *))(container, j, e)) break;
         if ((e[0] & 0xFFu) != 1u || (e[0] >> 16) != drum) continue;
@@ -600,12 +599,12 @@ __attribute__((used, retain)) void toggle_post(void *v, u32 idx, u32 had) {
  * Lab's Bars encoder bound its slot. Edits go through the selection list
  * (view+0x122D28) and stock's commit FUN_08157860, like stock's own edits. */
 #define PIANO_SLOT 6u
-#define PIANO_SEL 0x122D28u
+#define PIANO_SEL S_PIANO_SEL
 #define PIANO_SELECTED S_PIANO_SELECTED   /* (view, sel list, &n, rec) */
 #define PIANO_COMMIT S_PIANO_COMMIT     /* (view) */
 #define PIANO_HEADER S_PIANO_HEADER     /* (view): patched entry */
 
-static int piano_note_view(void *v) { return v && !B(v, 0x125DAC) && W(v, 0x11CD00); }
+static int piano_note_view(void *v) { return v && !B(v, S_PIANO_V_SEQMODE) && W(v, S_PIANO_V_NOTE_CTX); }
 
 static int piano_selected(void *v, u32 *rec) {
     u32 n = 0;
@@ -623,23 +622,23 @@ __attribute__((used, retain)) void piano_header_after(void *v) {
         return;
     }
     if (v && claim() && nm_mode()) {                /* Note Mod (v3.62) */
-        nm_slots(v, (u8 *)v + 0x55F0, 0, 1);
+        nm_slots(v, (u8 *)v + S_PIANO_BAR, 0, 1);
         if (nm) nm->nm_bar = (u32)v;
         return;
     }
-    if (v && B(v, 0x125DAC) && claim()) { at_header(v); return; }   /* Sequence view: AT settings */
+    if (v && B(v, S_PIANO_V_SEQMODE) && claim()) { at_header(v); return; }   /* Sequence view: AT settings */
     if (!piano_note_view(v) || !claim()) return;
-    if (H(v, 0x11BCC0 + PIANO_SLOT * 2)) return;           /* slot taken (stock changed?): leave it */
+    if (H(v, S_PIANO_SLOT_KEYS + PIANO_SLOT * 2)) return;           /* slot taken (stock changed?): leave it */
     u32 rec[6];
     int has = piano_selected(v, rec);
     u32 value = field_value(has ? rec[5] : 0, 0);
-    void *bar = (u8 *)v + 0x55F0, *slot = (u8 *)bar + 0x38 + PIANO_SLOT * 0x468;
-    H(v, 0x11BCC0 + PIANO_SLOT * 2) = SU->key[0];
-    W(v, 0x11BCD0 + PIANO_SLOT * 4) = value;
-    W(v, 0x11BCA0 + PIANO_SLOT * 4) = W(v, 0x11CD00);
+    void *bar = (u8 *)v + S_PIANO_BAR, *slot = (u8 *)bar + S_BAR_SLOT0 + PIANO_SLOT * S_SLOT_STRIDE;
+    H(v, S_PIANO_SLOT_KEYS + PIANO_SLOT * 2) = SU->key[0];
+    W(v, S_PIANO_SLOT_VALS + PIANO_SLOT * 4) = value;
+    W(v, S_PIANO_SLOT_CTX + PIANO_SLOT * 4) = W(v, S_PIANO_V_NOTE_CTX);
     FN(BAR_TEXT, void (*)(void *, u32, const char *))(bar, PIANO_SLOT, 0);
     FN(SLOT_SET, void (*)(void *, u32, int, u32))(slot, SU->key[0], (int)value, 1);
-    FN(SLOT_TITLE, void (*)(void *, const char *))((u8 *)slot + 0x3C8, TITLES[0]);
+    FN(SLOT_TITLE, void (*)(void *, const char *))((u8 *)slot + S_SLOT_TITLE_OFF, TITLES[0]);
     if (!has) FN(BAR_TEXT, void (*)(void *, u32, const char *))(bar, PIANO_SLOT, "--");
 }
 
@@ -659,7 +658,7 @@ __attribute__((used, retain)) int piano_event(void *v, const u32 *ev) {
         FN(PIANO_HEADER, void (*)(void *))(v);
         return 1;
     }
-    if (SU->ok && v && B(v, 0x125DAC) && (ev[0] & 0xFFFFu) == EV_ENCODER && (ev[2] == SU->key[4] || ev[2] == SU->key[5]))
+    if (SU->ok && v && B(v, S_PIANO_V_SEQMODE) && (ev[0] & 0xFFFFu) == EV_ENCODER && (ev[2] == SU->key[4] || ev[2] == SU->key[5]))
         return at_event(v, ev);
     if (!SU->ok || !piano_note_view(v) || (ev[0] & 0xFFFFu) != EV_ENCODER || ev[2] != SU->key[0]) return 0;
     void *sel = (u8 *)v + PIANO_SEL;
@@ -798,12 +797,16 @@ __attribute__((used, retain)) int strike_toolbar(void *model, void *out, int cha
     }
     /* Every SEQ page: melodic, Multisample, Shredder, External (and one-shots shown as a
      * piano roll) are on 0x17, one-shot Step and Sequence on 0x27 (stock 0x08142D24). */
+#ifndef BE_NO_NMOD
     if (nmc && MODEL_PAGE == PAGE_SEQ) changed |= header_action_lit(out, NM_ACTION, "Note Mod", nm_mode());
+#endif
     if (MODEL_PAGE == PAGE_SEQ_DRUM) {
         int drum = drum_track_selected(), ins = 0;
         if (drum) ins = header_action_lit(out, STRIKE_ACTION, STRIKE_LABEL, !STRIKE_SET->off);
         changed |= ins;
+#ifndef BE_NO_NMOD
         if (nmc) changed |= header_action_lit(out, NM_ACTION, "Note Mod", nm_mode());
+#endif
         u32 slot = 0xF;
         for (u32 i = 0; i < NREC; i++)
             if (rid(REC(out, i)) == STRIKE_ACTION) slot = i;
@@ -846,7 +849,7 @@ __attribute__((used, retain)) int strike_event(void *v, const u16 *ev) {
         u32 vt = W(v, 0);
         if (vt == DRUM_VIEW_VT) {
             /* Its six encoders live on the Step tab. From Sequence, go there and stay on. */
-            int from_seq = B(v, 0x113E0) != 0;
+            int from_seq = B(v, S_DRUM_V_TAB) != 0;
             if (from_seq) FN(DRUM_SET_TAB, void (*)(void *, u32))(v, 0);
             if (!drum_step_view(v)) nm_set(0);      /* no sequence bound: nothing to show */
             else if (!from_seq || !nm_mode()) nm_set(!nm_mode());
@@ -1128,7 +1131,29 @@ __attribute__((used, retain)) void strike_insert(u32 *rec, u32 lr, u32 model, u3
 #define F_READ(f, b, n, d) FN(S_FS_READ, u32 (*)(void *, void *, u32, u32 *))((f), (b), (n), (d))
 #define F_CLOSE(f) FN(S_FS_CLOSE, u32 (*)(void *))((f))
 
+#ifdef BE_DOC_SKIP_PLUGINS
+/* P3 (1.7.1): stock's document reader also reads /Plugins/loaded.xml and /Plugins/index.xml (after a project load, and by
+ * their own commands): those are not a project, so they leave LOADSTATE alone (else the 'a project was read' test in
+ * strike_toolbar saw a plugin file last and kept the old Note Mod / bar state). */
+static int doc_is_plugin_file(const char *path) {
+    static const char dir[] = "/plugins/";
+    for (u32 n = 0; path && path[n] && n < 160u; n++) {
+        u32 i = 0;
+        for (; i < sizeof(dir) - 1u; i++) {
+            char ch = path[n + i];
+            if (ch == '\\') ch = '/';
+            if (ch >= 'A' && ch <= 'Z') ch = (char)(ch + 32);
+            if (ch != dir[i]) break;
+        }
+        if (i == sizeof(dir) - 1u) return 1;
+    }
+    return 0;
+}
+#endif
 __attribute__((used, retain)) void doc_begin(const char *path) {
+#ifdef BE_DOC_SKIP_PLUGINS
+    if (doc_is_plugin_file(path)) return;
+#endif
     volatile LoadState *ls = LOADSTATE;
     u32 seq = ls->magic == LOADSTATE_MAGIC ? ls->doc_seq + 1u : 1u;
     ls->magic = 0;
@@ -1323,8 +1348,8 @@ static void at_publish(void) {
         t->d[i].valid = 0;
         if (!FN(S_FIND_TRACK, u32 (*)(void *, u32, u32 *))(MODEL, i, &h)) continue;
         if (!FN(S_RESOLVE_OBJECT, u32 (*)(void *, u32, void **))((void *)W(MODEL, 0), h, &obj) || !obj) continue;
-        t->d[i].port = (u8)FN(S_GET_PROPERTY, u32 (*)(void *, u32))(obj, 0x0F);
-        t->d[i].ch = (u8)FN(S_GET_PROPERTY, u32 (*)(void *, u32))(obj, 0x10);
+        t->d[i].port = (u8)FN(S_GET_PROPERTY, u32 (*)(void *, u32))(obj, S_KEY_MIDI_PORT);
+        t->d[i].ch = (u8)FN(S_GET_PROPERTY, u32 (*)(void *, u32))(obj, S_KEY_MIDI_CH);
         t->d[i].mode = a->out_mode[i];
         t->d[i].valid = 1;
     }
@@ -1448,6 +1473,9 @@ static volatile ModNote *nm_sel(void) {
 /* One on/off per track (v3.65): a shared bit let a drum track's Note Mod take over every
  * melodic bar. Not saved, and cleared by a document load (strike_toolbar). */
 static int nm_mode(void) {
+#ifdef BE_NO_NMOD   /* P3 (1.7.1): the M7 Note Mod engine is left out, so its button and bar are too (a UI that would do nothing) */
+    return 0;
+#endif
     volatile ModCfg *m = mod_cfg_block();
     u32 i = sel_track();
     return m && i < MOD_TRACKS && ((m->nm_ui >> i) & 1u);
@@ -1462,9 +1490,9 @@ static void nm_set(u32 on) {
 static void nm_bar_clear(void *v) {
     volatile ModCfg *m = mod_cfg_block();
     for (u32 s = 0; s < 6; s++) {
-        u32 k = H(v, 0x11BCC0 + s * 2);
+        u32 k = H(v, S_PIANO_SLOT_KEYS + s * 2);
         if (k == K_LFO_SHAPE || k == K_LFO_RATE || k == K_LFO_SRATE || k == K_LFO_DEPTH
-            || k == SU->key[7] || k == SU->key[8] || k == SU->key[10]) H(v, 0x11BCC0 + s * 2) = 0;
+            || k == SU->key[7] || k == SU->key[8] || k == SU->key[10]) H(v, S_PIANO_SLOT_KEYS + s * 2) = 0;
     }
     if (m) m->nm_bar = 0;
 }
@@ -1508,17 +1536,17 @@ static void nm_slots(void *v, void *bar, u32 first, u32 desc) {
     if (!k[0]) return;
     for (u32 i = 0; i < 6; i++) {
         u32 s = first + i;
-        void *slot = (u8 *)bar + 0x38 + s * 0x468;
+        void *slot = (u8 *)bar + S_BAR_SLOT0 + s * S_SLOT_STRIDE;
         if (desc) {
-            H(v, 0x11BCC0 + s * 2) = k[i];
-            W(v, 0x11BCD0 + s * 4) = val[i];
-            W(v, 0x11BCA0 + s * 4) = W(v, 0x11CD00);
+            H(v, S_PIANO_SLOT_KEYS + s * 2) = k[i];
+            W(v, S_PIANO_SLOT_VALS + s * 4) = val[i];
+            W(v, S_PIANO_SLOT_CTX + s * 4) = W(v, S_PIANO_V_NOTE_CTX);
         }
-        B(slot, 0x2C8) = 0;                         /* clear an old text override */
+        B(slot, S_SLOT_TEXT_OVR) = 0;                         /* clear an old text override */
         FN(BAR_TEXT, void (*)(void *, u32, const char *))(bar, s, 0);
         FN(SLOT_SET, void (*)(void *, u32, int, u32))(slot, k[i], (int)val[i], 1);
         const char *t = (const char *)W(REGISTRY + k[i] * 32u, 4);
-        if (t) FN(SLOT_TITLE, void (*)(void *, const char *))((u8 *)slot + 0x3C8, t);
+        if (t) FN(SLOT_TITLE, void (*)(void *, const char *))((u8 *)slot + S_SLOT_TITLE_OFF, t);
     }
 }
 
@@ -1805,14 +1833,14 @@ static const u8 OUT_TO_INDEX[3] = {1, 0, 2};   /* mode Poly/Off/Channel -> list 
 static const u8 INDEX_TO_OUT[3] = {AT_OFF, AT_POLY, AT_CHAN};
 
 static void at_slot(void *v, u32 s, u32 which, u32 value) {
-    if (H(v, 0x11BCC0 + s * 2) && H(v, 0x11BCC0 + s * 2) != SU->key[which]) return;   /* stock uses it */
-    void *bar = (u8 *)v + 0x55F0, *slot = (u8 *)bar + 0x38 + s * 0x468;
-    H(v, 0x11BCC0 + s * 2) = SU->key[which];
-    W(v, 0x11BCD0 + s * 4) = value;
-    W(v, 0x11BCA0 + s * 4) = W(v, 0x11CD00);
+    if (H(v, S_PIANO_SLOT_KEYS + s * 2) && H(v, S_PIANO_SLOT_KEYS + s * 2) != SU->key[which]) return;   /* stock uses it */
+    void *bar = (u8 *)v + S_PIANO_BAR, *slot = (u8 *)bar + S_BAR_SLOT0 + s * S_SLOT_STRIDE;
+    H(v, S_PIANO_SLOT_KEYS + s * 2) = SU->key[which];
+    W(v, S_PIANO_SLOT_VALS + s * 4) = value;
+    W(v, S_PIANO_SLOT_CTX + s * 4) = W(v, S_PIANO_V_NOTE_CTX);
     FN(BAR_TEXT, void (*)(void *, u32, const char *))(bar, s, 0);
     FN(SLOT_SET, void (*)(void *, u32, int, u32))(slot, SU->key[which], (int)value, 1);
-    FN(SLOT_TITLE, void (*)(void *, const char *))((u8 *)slot + 0x3C8, TITLES[which]);
+    FN(SLOT_TITLE, void (*)(void *, const char *))((u8 *)slot + S_SLOT_TITLE_OFF, TITLES[which]);
 }
 
 static void at_header(void *v) {

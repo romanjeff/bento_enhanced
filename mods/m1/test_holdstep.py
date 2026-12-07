@@ -15,6 +15,8 @@ from unicorn.arm_const import *
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from bases import from_build
 S = from_build(sys.argv[2], Path(sys.argv[1]).read_bytes())   # the base table this build was made from
+from expected_values import EXPECTED
+X = EXPECTED[S.module]   # P3: the step code's stock view fields / slots / keys, from the independent record (not the table)
 D2 = S.D2_SLICE                                                # our shared slice (per base)
 
 BASE = 0x08040000
@@ -38,8 +40,8 @@ class Probe:
             u.mem_map(a, n)
         self.w(CFG, MAGIC); self.w(CFG + 12, gen)
         self.view = 0x20000000; self.container = 0x20020000
-        self.w(self.view + 0x113dc, self.container); self.w(self.view + 0x113e4, 77)
-        self.w(self.view + 0x11400, 2); self.w(self.view + 0x113f8, 64)
+        self.w(self.view + X["DRUM_V_CONTAINER"], self.container); self.w(self.view + X["DRUM_V_SEQ"], 77)
+        self.w(self.view + X["DRUM_V_PAD"], 2); self.w(self.view + (X["DRUM_V_FIRST"] + 4), 64)
         self.w(S.UI_TICK_MS, 5000); self.log = []; self.touch_index = 8
         self.notes([(0, 2, 101, 64), (8, 2, 100, 90), (0, 3, 102, 70)])
         u.hook_add(UC_HOOK_CODE, self.hook)
@@ -107,7 +109,7 @@ class Tests(unittest.TestCase):
         self.assertNotIn(("toggle", 0), p.log)
 
     def test_physical_pad_bank_and_scroll_mapping_use_actual_step(self):
-        p = Probe(); p.notes([(20, 2, 105, 80)]); p.w(p.view + 0x11404, 16); p.w(p.view + 0x113f4, 8)
+        p = Probe(); p.notes([(20, 2, 105, 80)]); p.w(p.view + X["DRUM_V_STEP_OFFSET"], 16); p.w(p.view + X["DRUM_V_FIRST"], 8)
         p.press(4); self.assertEqual(p.snapshot()[1][1], 105)
 
     # --- ours: an edit while held keeps the step on release
@@ -157,7 +159,7 @@ class Tests(unittest.TestCase):
             p = Probe(); p.press(8); p.call(S.STEP_EDIT_PROB, p.view, 46); p.time(5000 + hold); p.release(8)
             self.assertEqual(p.selected(), 0, hold); self.assertEqual(p.snapshot()[0], 0, hold)
             p.call(S.STEP_EDIT_PROB, p.view, 47)                        # encoder turn with nothing held
-            self.assertEqual(p.word(p.view + 0x114c4), 48, "it set the pad default (v3.4), not one step")
+            self.assertEqual(p.word(p.view + X["DRUM_V_DEF_PROB"]), 48, "it set the pad default (v3.4), not one step")
             self.assertEqual(p.value(1, 1), 47, "the step edited while held (index 46 = 47) keeps its own value")
 
     def test_after_touch_release_no_step_is_selected(self):
