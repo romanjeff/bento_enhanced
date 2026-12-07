@@ -110,9 +110,12 @@ with any `REVIEW` entry; tests and the display emulator get an error on a `REVIE
 they load the draft (`allow_draft=True`). The names reach build.py as `S.NAME`, the C and asm
 through the generated `stock_syms.h` (`S_NAME`, written into the build dir and force-included
 with `-include`; our shared lines are `SLICE(offset)` into `S_D2_SLICE`), and the tests and display
-emulator through `bases.from_build(out_dir)` (manifest `base`). Track and view field offsets stay
-literal (measured / inferred unchanged in 1.6.8); model, router and header-bar fields, the keys
-and the stock event ids are named. Tests keep their own literal event ids and stock action ids as
+emulator through `bases.from_build(out_dir)` (manifest `base`). Model, router and header-bar
+fields, the keys and the stock event ids are named. Since P3 (1.7.1) so are the step code's view
+fields and slot geometry (`S_DRUM_V_*`, `S_PIANO_*`, `S_SLOT_STRIDE`, ...: 1.7.1 moved the drum view
++0x40, the piano view +0xB0 and the slot stride 0x468 -> 0x470): `step_witness.py` reads each back
+from the base image's code at every build and refuses a table that disagrees, and a grep gate
+refuses a stock view literal in `m4_step.c` / `m4_holdstep.c`. Tests keep their own literal event ids and stock action ids as
 inputs (they are the tests' independent expectations); struct offsets they write into come from
 the table.
 
@@ -332,7 +335,7 @@ Tool gotchas it guards against:
 The synth area (32 KB of SDRAM below the Region, `0xC5FF4000`) is described in `synth_shared.h` and in
 `docs/plan-synths-168.md` section 4.
 
-### On 1.7.1 (P0, 5.00: core + black box + trace)
+### On 1.7.1 (P0, 5.00: core + black box + trace; P3, 5.03: + step)
 
 `build.py layout_packed()` (BASE_SETTINGS `layout`); the reasons are in `docs/plan-171-port.md` (P0). Stock 1.7.1 ends at
 `0x081C59B4`; its M7 zero gap starts at `0x080D82D4`. The image may grow to `0x19FE98` (image end `0x081DFE98`,
@@ -354,6 +357,14 @@ none: `m7_stack_move`): heap `0x24020AA8..0x24049B48` (3,904 B less than stock),
 RAMCHK axi `0x2404DB48..0x2404DB80`, the slice `0x2404DB80..0x24050000` (0x2480 B; RAMCHK top from `+0x2000`). The
 clean-start stub zeroes `0x2404DB48..0x24050000` with `strd`. Stock's boot check (limit `0x24050000`) passes the moved
 stack top; build.py hashes it (`check_boot_check`).
+
+Step on 1.7.1 (P3, 5.03): drum encoders 5-8 (Condition, Retrig, Division, Ramp), piano encoder 7 (Condition),
+hold-to-inspect, `be_step_v1` save / load with the legacy migration, strike velocity, pad defaults / locks, AT Rec / AT Out
+(piano Sequence view, encoders 5 / 6) and the curves sidecar, with every stock view field from the 1.7.1 table (drum view
++0x40, piano view +0xB0, slot stride 0x470, UI event ids +2: `EV_ENCODER` 0xD1, tabs 0x4B..0x4D). Not on 1.7.1: the Note
+Mod button (the M7 `nmod` group is left out, so the button and its bar are hidden: `BE_NO_NMOD`), the External INST rows
+and Mod Matrix (`mx`), curves on internal instruments (`inta_curve`). Stock 1.7.1's document reader also reads
+`/Plugins/*.xml`; those reads leave the project's load state alone (`BE_DOC_SKIP_PLUGINS`).
 
 ## Not yet
 
@@ -711,18 +722,20 @@ condition passes *and* its probability roll passes.
 - **Storage:** the note record's `+20` word (notes only; stock uses `+20` for
   automation/XY/scene items): tag `0xB5`, condition (7 bits), retrigger hits (4),
   division index + 1 (4, 0 = 1/16), ramp (signed 8 bits, %). All defaults → word 0, a
-  stock-identical note. Saved as XML attribute `be_step_v1` (save hook `0x0812F4F0`,
-  load hook `0x0812FBB4`, where stock has just parsed `cond` and is about to insert the
+  stock-identical note. Saved as XML attribute `be_step_v1` (save hook `STEP_SAVE_SITE`,
+  load hook `STEP_LOAD_SITE`, where stock has just parsed `cond` and is about to insert the
   record). **Migration:** conditions saved by v2.4–v3.2 in the probability byte
   (100–173) move into the word on load and probability becomes Always.
-- **Encoders:** four empty parameter-registry keys (`*0x30031484`, 499 × 32 B) are
-  claimed per boot from the top (`0x1F2` down) and registered as lists (labels generated
-  from `build.py` into `step_tables.h`). Drum: keys go into stock's step-view slot table
-  `0x300000BC` entries 5–8 before stock's header builder (`0x0815C27C`); values and titles
-  are set after it; encoder events (`0x0815CAA0`) edit the matching held/selected steps
-  (stock's matcher), publish and redraw. Piano: slot 7 (empty in stock's flash key table
-  `0x0819E7FC`) is bound after stock's header (`0x081599BC`); events (`0x0815A598`) edit
-  the selection list and commit through stock's `FUN_08157860`.
+- **Encoders:** empty parameter-registry keys (`S_REGISTRY`, `S_REG_KEYS` x 32 B) are
+  claimed per boot from `S_CLAIM_TOP - 1` down (1.6.x: the registry's top; 1.7.1: `0x1F2`, below
+  stock's new plugin keys, so the same eleven keys as on 1.6.8) and registered as lists (labels
+  generated from `build.py` into `step_tables.h`). Drum: keys go into stock's step-view slot table
+  (`S_DRUM_KEYS`) entries 5–8 before stock's header builder (`DRUM_HEADER`); values and titles are
+  set after it; encoder events (`DRUM_ENCODER`) edit the matching held/selected steps (stock's
+  matcher), publish and redraw. Piano: slot 7 (empty in stock's flash key table, checked at every
+  build) is bound after stock's header (`PIANO_HEADER`); events (`PIANO_EVENT`) edit the selection
+  list and commit through stock's `PIANO_COMMIT`. Addresses: the base tables (1.6.1 history in
+  the sections below); view fields and slot geometry: `S_DRUM_V_*`, `S_PIANO_*`, `S_SLOT_*`.
 - **Playback:** the condition gate reads the word (`cond_decide(seq, prob, word)`): a
   condition there gates, then stock rolls the probability. The retrigger scheduler takes
   hits/division/ramp from the word (pad-16 prototype removed). Legacy byte conditions

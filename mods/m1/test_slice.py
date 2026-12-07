@@ -250,7 +250,8 @@ class Alignment(unittest.TestCase):
         # without it (its producer is in m4_step, not ported), with BE_REGION_UNTAKEN (the M4 reads no Region); P1: with
         # BE_TRACE_STATS_ONLY (no per-event trace records on 1.7.1)
         flags = {"stock_161": [], "stock_168": ["-mstrict-align", "-DBE_REC_WORD_LOG"],
-                 "stock_171": ["-mstrict-align", "-DBE_REGION_UNTAKEN", "-DBE_ALLOC_ATOMIC", "-DBE_TRACE_STATS_ONLY"]}[S.module]
+                 "stock_171": ["-mstrict-align", "-DBE_REGION_UNTAKEN", "-DBE_ALLOC_ATOMIC", "-DBE_TRACE_STATS_ONLY",
+                               "-DBE_DOC_SKIP_PLUGINS"]}[S.module]   # P3: doc_begin ignores /Plugins/*.xml
         sys.path.insert(0, str(Path(__file__).resolve().parent))
         import build
         self.assertEqual(list(build.BASE_SETTINGS[S.module]["m4_flags"]), flags)
@@ -714,7 +715,8 @@ class BuildRefusal(unittest.TestCase):
     # trace, all built by a plain build (trace's four sites reviewed 2026-12-05), stall and irq30 off as on 1.6.8.
     # P1 (2026-12-06): + poly_cap and poly_at (live External poly AT; their entries reviewed 2026-12-06).
     # P2 (2026-12-07): + cond_engine, retrig (M7) and cond_ui (the probability-editor clamps); step stays out.
-    P0_GROUPS = {"bbox", "trace", "poly_cap", "poly_at", "cond_engine", "retrig", "cond_ui"}
+    # P3 (2026-12-07): + step (per-step UI, strike velocity, curves sidecar; its view fields named and witnessed).
+    P0_GROUPS = {"bbox", "trace", "poly_cap", "poly_at", "cond_engine", "retrig", "cond_ui", "step"}
 
     def black_box_alone_on_171(self):
         groups = {g for g, _ in self.b.PATCH_GROUPS}
@@ -739,7 +741,7 @@ class BuildRefusal(unittest.TestCase):
         if S.module == "stock_171":
             cfg = self.b.BASE_SETTINGS[S.module]
             later = groups - set(cfg["groups"]) - (set(cfg.get("omit_off", ())) - self.b.ENABLED)
-            self.assertIn("mx", later); self.assertIn("step", later)
+            self.assertIn("mx", later); self.assertIn("hold", later); self.assertNotIn("step", later)
         if S.module == "stock_171":                               # every later group enabled at once (one plan(): ~4 s each)
             inc, omitted, refused, _ = self.b.plan(S, {"trace"})
             self.assertEqual(set(refused), later)

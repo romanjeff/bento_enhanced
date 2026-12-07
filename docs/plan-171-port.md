@@ -68,6 +68,7 @@ overlap (30/30); their build cuts the M7 heap by 36 KB and runs (evidence for ou
   (As built: the engines and the clamps, entry (step) left out pending Jeff's decision. See "P2 as built".)
 - **P3 strike velocity + M4 UI** (per-field view offsets, key cap, hold shortcuts, step UI, AT Rec/Out UI, synth pages).
   Device: full regression on SPACED.
+  (As built: step merged into P2's line as 5.03, the hold shortcuts and synth pages still out. See "P3 as built".)
 - **P4 synth engine + drums on 1.7.1**, then the black box (lean, last; stock now has ECC counters and plugin crash
   attribution).
 
@@ -321,7 +322,7 @@ note0 hits (pads 3 / 12 / 20 -> 47 / 40 / 52 on 1.7.1, 0 on 1.6.1); test_conditi
 left out; test_slice's typed group / flag lists follow.
 
 Open after P2:
-- **step (Jeff decides: a / b / c and the offset convention).** Measured and ready (P2 review batches B-D, M): drum view
+- **step (Jeff decides: a / b / c and the offset convention).** (Done in P3: whole group, named per-firmware entries.) Measured and ready (P2 review batches B-D, M): drum view
   container 0x1141C / flag 0x11420 / sequence 0x11424 / first 0x11434 / count 0x11438 / pad 0x11440 / offset 0x11444 /
   held list 0x11460 / defaults 0x11500..08; piano +0xB0 (0x11CDB0, PIANO_SEL 0x122DD8, mode 0x125E5C, slot ctx / keys /
   values 0x11BD50 / 0x11BD70 / 0x11BD80); slot stride 0x470 (text +0x2C8, title +0x3C8 unchanged); EV_ENCODER 0xD1, tabs
@@ -373,6 +374,100 @@ Build `~/bento/out/m1-p2r-20261207`: BE5.02, sha256 `db1084f644c2d481cfdfdeb15bc
 0x195800 B (42,648 B under the ceiling), M7 code 11,032 B (+40), 48 writes, reversal verified. Suites (one full run):
 8 suites, 319 tests, 62 skipped, 0 failures. test_conditions / test_retrig also pass on the 1.6.8 and 1.6.1 default
 builds. `tools/test_build_identity.py`: all five 1.6.x images identical. Kit: `flashento_enhanced-v5.02`.
+
+## P3 as built (2026-12-07: step + cond_ui; version 5.03; 1.6.x byte-identical)
+Jeff's decision (2026-12-07): port the whole step group now (P2 + P3 merged): drum encoders 5-8 (Condition / Retrig /
+Division / Ramp), piano encoder 7 (Condition), hold-to-inspect, be_step_v1 save / load with the legacy migration, strike
+velocity, pad defaults / locks, AT Rec / AT Out, the curves sidecar and the Note Mod button; every stock offset / stride /
+event id / key the step code names becomes a per-firmware table entry with a build-time witness read from stock's code.
+
+Values: four review batches (1: drum view, encoder bar, event ids, drum hook sites; 2: piano roll, AT Rec / Out, Note Mod
+button, track lookups; 3: data path, registry claim, model, persistence; 4: header button, strike, insert / update hooks,
+sidecar, document reader), each measured by a first reviewer and re-measured by a skeptic (no value disagreement; where
+one corrected the other's witness positions or wording, the corrected one is used). All M on stock 1.7.1 unless marked.
+
+Table (facts_168_171 REVIEWED, P3 block; stock_171.py regenerated; expected_values for all three bases):
+- New names on every base (1.6.1 / 1.6.8 carry the BE4.47 literals, so their images do not change): `DRUM_V_CONTAINER`
+  0x1141C, `DRUM_V_TAB` 0x11420, `DRUM_V_SEQ` 0x11424, `DRUM_V_FIRST` 0x11434, `DRUM_V_PAD` 0x11440,
+  `DRUM_V_STEP_OFFSET` 0x11444, `DRUM_V_HELD` 0x11460, `DRUM_V_DEF_VEL / _PROB / _OFFSET` 0x11500 / 04 / 08, `DRUM_BAR`
+  0xEBF0, `BAR_SLOT0` 0x38, `SLOT_STRIDE` 0x470 (1.6.x 0x468), `SLOT_TEXT_OVR` 0x2C8, `SLOT_TITLE_OFF` 0x3C8, `PIANO_BAR`
+  0x55F0, `PIANO_V_NOTE_CTX` 0x11CDB0, `PIANO_SEL` 0x122DD8, `PIANO_V_SEQMODE` 0x125E5C, `PIANO_SLOT_CTX / _KEYS / _VALS`
+  0x11BD50 / 70 / 80, `CLAIM_TOP` 0x1F2 (1.6.1 0x1F3, 1.6.8 0x1F2: = REG_KEYS there), `KEY_MIDI_PORT` 0x0F,
+  `KEY_MIDI_CH` 0x10. The 1.7.1 drum fields are all +0x40, but `DRUM_V_HELD`'s encoding changed (adds #8 -> #0x18):
+  the old literal wrote tick stamps over the tab byte, the sequence handle, first / count / pad / offset (crash class).
+- 1.7.1 values for the existing names step reads: `EV_ENCODER` 0xD1 (0xCF still exists with another meaning),
+  `EV_TAB_EVENT / _SEQUENCE / _AUTOMATION` 0x4B..0x4D, `MODEL_DIRTY` 0x4010, `MODEL_WORK` 0x45EC, `MODEL_PAGE` 0x12C,
+  `PAGE_SEQ / _DRUM` 0x17 / 0x27, `TYPE_ONESHOT` 0xE, header structs as 1.6.8 (0x1DC / 0x8C / 6 x 0x30 / ids +0x2C /
+  applied 0x34 / armed 0x1194), `REG_KEYS` 538, `KEY_DRUM_STEP_PARAM` 0x182 (a first draft took 0x184, DRUM_KEYS word 0,
+  which is 'Pad': test_keys' emulated registry caught it), and REVIEWED entries with 1.7.1 evidence for the 22 that were
+  "moved" without a flag (STEP_SAVE_SITE, NOTE_GET / PUT / INSERT / UPDATE, XML_*, PUBLISH, SEQ_COPY, PROJECT_TOUCH,
+  REGISTRY, DRUM_KEYS, UI_TICK_MS, the vtables, HEADER_ROOT(_VTABLE), GET_PROPERTY, RESOLVE_OBJECT, SCALE_CONTEXT,
+  CONTEXT_GET, SLOT_TITLE) and the test-side entries (STEP_SET, BAR_SET, STEP_RELEASE / TOUCH / TOUCH_RELEASE,
+  T2_HOLD_SITE_1 / 2, XML_DOC_INIT, NOTE_SEQ_READER). `HEADER_TEMPLATES` 0x081A9B20 is reviewed through its loader
+  (HEADER_TPL_LOAD's literal), which the draft's REVIEW asked for.
+
+Witnesses (`mods/m1/step_witness.py`, called by build.py whenever step is built, on every base): `derive()` decodes each
+value from stock's code and sums split immediates, searching inside each function where 1.6.1 / 1.6.8 / 1.7.1 differ
+(1.7.1's &v[SEQ] is add.w + adds, 2 B shorter; 1.6.1's header builder uses r8; 1.6.8's BUTTON_EVENT has a jump table in
+line): drum fields from SNAPSHOT / DRUM_SET_TAB / DRUM_ENCODER / STEP_PRESS / HOLD_TAP_* / STEP_EDIT_* /
+STEP_DEFAULTS_READ (the false green: the add.w byte check passed while its fields moved) and the three drum PUBLISH
+callers; slot geometry from BAR_TEXT's clear-slot helper and SLOT_SET's refresh; event ids from DRUM_EVENT's tbb / encoder
+case and PIANO_EVENT's ranges; piano fields from PIANO_HEADER (a small register evaluator: view + k through add.w / addw /
+adds / literal + add); header structs from HEADER_GEN / HEADER_TICK / HEADER_ROOT_INIT / HEADER_BUILD / HEADER_TPL_LOAD;
+MODEL_DIRTY, MODEL_WORK (all add-form SEQ_COPY callers agree), REG_KEYS / REGISTRY, the selected-track / scale / root keys,
+the paired MIDI-out read, UI_TICK_MS (three literals), DRUM_KEYS (its literal, boot words: slots 5-8 empty, 1-4 stock's
+Step keys, the only image word). Stock must leave our slots free: drum slots 5-8 at boot, the note-edit flash table's
+slot 7, both Sequence key tables' slots 5 / 6 (AT Rec / Out; the only image word each). Copied constants: the offset clamp
++-470 and the 960-tick step (STEP_EDIT_OFFSET), the 512-note container cap (NOTE_PUT's append helper, our loops visit
+511), DOC_READ's FIL memset 0x58 (our u32 file[22]) and FA_READ, the UI bump arena inside 0xC0000000..0xC8000000.
+`check()` refuses a table that disagrees, `CLAIM_TOP` above REG_KEYS, an ACT_* id at or below stock's highest header
+action (1.7.1: 0x1047 code / 0x1036 templates), a MIDI key pair stock never reads together, and a DOC_READ caller count
+other than the base's (BASE_SETTINGS `doc_read_callers`: 4 / 4 / 6). A grep gate refuses a stock view literal
+(0x11xxx, 0x468 / 0x470, 0xEBF0, 0x55F0, 0x2C8, 0x3C8, the bare MIDI keys) left in m4_step.c / m4_holdstep.c.
+
+Decisions and findings:
+- **Registry claim (open question 1).** With `CLAIM_TOP` 0x1F2 claim() takes the same eleven keys as on 1.6.8
+  (0x1E3 .. 0x1C1, test_keys). "Stock never uses them" is false on both bases (some are live property ids, e.g. the M7
+  range 0x1B8..0x1D1): what holds is parity (M): per key the same movw / mov.w / cmp.w count in both cores and the same
+  key-range tests on 1.6.8 and 1.7.1 (test_keys `test_claimed_keys_have_no_new_use_on_171`), and the registry store helper
+  is called only by REG_BUILD. Without the cap claim() would take 0x215 / 0x214, which 1.7.1's M7 dispatches (tested).
+- **DOC_READ (open question 4).** Plugin XML reads come after PROJECT_READ (bl graph, M), so curves / AT / MODS are not
+  lost; but they bumped doc_seq and left LOADSTATE on /Plugins/index.xml. `BE_DOC_SKIP_PLUGINS` (stock_171 m4_flags):
+  doc_begin ignores any path with a /plugins/ directory (test_step SidecarLoad; 1.6.x unchanged).
+- **Note Mod button.** The M7 nmod group stays left out on 1.7.1, so m4_step.c hides the button and its bars when nmod is
+  disabled (`BE_NO_NMOD`; test_step NoteModHidden). Porting nmod (NM_ALL_OFF + NM_OFF_SITE_1 / 2 witnesses) brings it back.
+- **AT Rec curves** record and play on External tracks (retrig's curve player); internal instruments need inta_curve
+  (left out).
+- **FatFS (open question 5)** is reduced to I: every plugin file reader / writer is bl-rooted only in the pcmStreamer
+  dispatcher, the task that runs project load / save and our sidecar I/O (M, batch 4); indirect paths not ruled out.
+
+Build `~/bento/out/m1-p3-final`: BE5.03, sha256 `b1dfa577fc1f37f69d15d3bf4e9a6c7aadbf8f161c513a5e480d81364122e2b0`, image 0x195800 B (42,648 B under the ceiling: step's
+slots were already in the layout), M7 code 11,032 B, M4 code 19,108 B, 71 writes (P2 48 + 23 step), reversal to stock
+verified. Suites (one full run, run_suites): 12 suites, 466 tests, 94 skipped, 0 failures (test-results-20261207-034806; the first full run's 3 test_slice failures were its typed 1.7.1 group / flag lists, updated). `tools/test_build_identity.py`: all five 1.6.x images
+identical. The changed suites (test_step, test_holdstep, test_step_xml, test_keys, test_notemod_real) also pass on the
+1.6.8 and 1.6.1 default builds.
+
+Open after P3:
+- Device (checklist): the step UI on SPACED_171T (encoders 5-8, piano 7, hold-to-inspect at 150 ms, defaults / locks,
+  strike velocity, AT Rec / Out on the Sequence view); be_step_v1 and cond surviving a 1.7.1 (XML v3) save, and a 1.6.8
+  project loaded on 5.03 (P2 A4, device-only); the sidecar with inserts loaded (FatFS concurrency, I).
+- UI bump arena headroom on 1.7.1 (PadState, the 1 MB curve pool, ModCfg) is not measured (48 allocator callers, ~30
+  with computed sizes; the plugin manager allocates at boot): the arena is SDRAM 0xC6000000..0xC8000000 (M, witnessed);
+  a miss silently disables strike / curves / AT settings. Device: compare 'ram bump free=' with 1.6.8.
+- Runtime writers of DRUM_KEYS / the Sequence key tables through computed pointers are not excluded (I); the C keeps
+  its back-off (a slot stock fills is left alone).
+- Constants still I on 1.7.1: the LFO list counts / ranges and the scale count are M (emulated registry) but read as
+  literals in m4_step.c (no S_ names: unchanged on all bases); the M7 strike velocity formula (trace group) was measured
+  unchanged (batch 4) but has no build witness; a 0 velocity read as 100 is our rule.
+- Pre-existing, not changed (1.6.x bytes): our 511-note loops vs stock's 512; note_set's +-470 clamp vs stock's step-0
+  floor (a negative pad default on a step-0 note); piano_event compares ev[2] as u32 where stock reads u16; mode 2 of the
+  piano view is treated as Sequence by at_header (slots 5 / 6 are free there too, M).
+- test-only names still unreviewed on 1.7.1 (their tests skip with the reason): REC_MSG_5 / 6, BUS_TAKE
+  (test_step_xml RecordedNotes), DRUM_MENU_*; test_s3_m7 and test_notemod_real need nmod.
+- `BE_REGION_UNTAKEN` stays (diagnostics only): with step's sidecar, External curve playback can now write curve stats
+  into the Region, which the M4 still does not print (P1: gate the read on a take word when that is wanted).
+- Carry-over from P2: retrig hits send no plugin / instrument note-off; the Region take race; strike() per event in the
+  stats-only trace (glitch check on the device once strike velocity is used).
 
 ## Plugins
 Prototypes (SDK work copy `bento_mods\plugin SDK\work\`, all pass `mpsdk test`/`build`, each independently reviewed;

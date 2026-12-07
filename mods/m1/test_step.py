@@ -1492,6 +1492,28 @@ class SidecarLoad(unittest.TestCase):
         self.assertEqual(g.u.reg_read(UC_ARM_REG_SP), STACK - 36, "replayed push.w {r4-r11, lr}")
         return g
 
+    def test_plugin_files_leave_the_load_state_alone(self):
+        """P3 (1.7.1, BE_DOC_SKIP_PLUGINS): stock 1.7.1's document reader also reads /Plugins/loaded.xml and
+        /Plugins/index.xml (after a project load, and by their own commands). Those leave LOADSTATE as the project left
+        it (doc_seq, path, the sidecar's base / count), so 'a project was read' still sees the project. 1.6.x: every
+        document is remembered, as before (byte-identical)."""
+        g = self.rig()
+        before = bytes(g.u.mem_read(D2 + 0x1E80, 0xB8))
+        for path in ("/Plugins/index.xml", "/plugins/LOADED.XML", r"\Plugins\index.xml"):
+            g.u.mem_write(self.PATH, path.encode() + bytes(1))
+            g.u.reg_write(UC_ARM_REG_R0, self.PATH); g.u.reg_write(UC_ARM_REG_SP, STACK)
+            g.u.emu_start(S.DOC_READ | 1, S.DOC_READ + 4, count=200000)
+            after = bytes(g.u.mem_read(D2 + 0x1E80, 0xB8))
+            if S.module == "stock_171":
+                self.assertEqual(after, before, path)
+            else:
+                self.assertNotEqual(after, before, f"{path}: remembered on this base")
+                return
+        g.u.mem_write(self.PATH, b"/Projects/B/project.xml" + bytes(1))
+        g.u.reg_write(UC_ARM_REG_R0, self.PATH); g.u.reg_write(UC_ARM_REG_SP, STACK)
+        g.u.emu_start(S.DOC_READ | 1, S.DOC_READ + 4, count=200000)
+        self.assertEqual(r32(g.u, D2 + 0x1E80 + 4), r32(self.rig().u, D2 + 0x1E80 + 4) + 1, "the next project is counted")
+
     def load(self, g, word):
         sp = STACK - 0x100
         g.attrs = {"be_step_v1": word}
