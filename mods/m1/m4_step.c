@@ -329,6 +329,20 @@ static void sync_defaults(void *v) {
     }
 }
 
+#ifdef BE_DRUM_SLOT_BACKOFF
+/* P3 review (1.7.1): drum slots 5-8 are ours only while each is empty or holds one of our claimed keys. Stock leaves
+ * them empty at boot (step_witness, M); a stock writer we have not seen (a computed pointer, I) keeps its keys: then
+ * we bind none of the four, and step_header_after draws nothing (the piano slots back off the same way). */
+static int drum_slots_ours(void) {
+    for (u32 i = 4; i < 8; i++) {
+        u32 k = DRUM_KEYS[i], mine = !k;
+        for (u32 j = 0; j < SU_KEYS && !mine; j++) mine = k == SU->key[j];
+        if (!mine) return 0;
+    }
+    return 1;
+}
+#endif
+
 __attribute__((used, retain)) void step_header_before(void *v) {
     if (!drum_step_view(v) || !claim()) return;
     volatile ModCfg *m = mod_cfg_block();
@@ -340,6 +354,9 @@ __attribute__((used, retain)) void step_header_before(void *v) {
         return;
     }
     if (m && m->dk_ok) { for (u32 i = 0; i < 4; i++) DRUM_KEYS[i] = m->dk[i]; m->dk_ok = 0; }
+#ifdef BE_DRUM_SLOT_BACKOFF
+    if (drum_slots_ours())
+#endif
     for (u32 i = 0; i < 4; i++) DRUM_KEYS[4 + i] = SU->key[i];
     sync_defaults(v);
 }
@@ -347,6 +364,9 @@ __attribute__((used, retain)) void step_header_before(void *v) {
 __attribute__((used, retain)) void step_header_after(void *v) {
     if (drum_step_view(v) && SU->ok && nm_mode()) { nm_slots(v, (u8 *)v + S_DRUM_BAR, 2, 0); return; }
     if (!drum_step_view(v) || !SU->ok || DRUM_KEYS[4] != SU->key[0]) return;
+#ifdef BE_DRUM_SLOT_BACKOFF
+    for (u32 i = 1; i < 4; i++) if (DRUM_KEYS[4 + i] != SU->key[i]) return;
+#endif
     u32 e[6] = {0};
     int has = FN(SNAPSHOT, int (*)(void *, u32 *))(v, e) && (e[0] & 0xFFu) == 1u;
     void *bar = (u8 *)v + S_DRUM_BAR;
@@ -421,6 +441,29 @@ __attribute__((used, retain)) int step_encoder(void *v, u32 key, int value) {
 #define BUMP_END (*(volatile u32 *)S_UI_BUMP_END)
 #define BUMP_ALLOC S_UI_BUMP_ALLOC
 
+#ifdef BE_ALLOC_ATOMIC
+/* P3 review (1.7.1): stock's bump allocator is an unlocked load / store of its cursor, and 1.7.1's plugin manager
+ * (pcmStreamer) also allocates from it around boot, while our step code allocates from the UI task's first header
+ * ticks. As m4_diag.c init(): interrupts masked across the headroom check and every call, so no other task runs in
+ * between (the allocator is 19 instructions, never blocks and never clears; the check rules out its overflow fault).
+ * Each block must start at the cursor read just before its call. out[i] gets size[i]'s block; 1 = all k taken.
+ * On a miss nothing is published (the blocks taken before it stay unused, as before). */
+static int bump_take(u32 *out, const u32 *size, u32 k, u32 slack) {
+    u32 primask, need = slack, ok = 1;
+    for (u32 i = 0; i < k; i++) need += size[i];
+    __asm volatile ("mrs %0, primask\n cpsid i" : "=r" (primask) :: "memory");
+    u32 cur = BUMP_CUR, end = BUMP_END;
+    if (end <= cur || end - cur < need) ok = 0;
+    for (u32 i = 0; ok && i < k; i++) {
+        cur = BUMP_CUR;
+        out[i] = FN(BUMP_ALLOC, u32 (*)(u32))(size[i]);
+        if (out[i] != cur) ok = 0;
+    }
+    __asm volatile ("msr primask, %0" :: "r" (primask) : "memory");
+    return (int)ok;
+}
+#endif
+
 typedef struct {
     u32 gen;
     LateStats ls;       /* the black box reads these (PadState + 4) */
@@ -459,10 +502,16 @@ static volatile PadState *pads(void) {
     strike_init();
     volatile PadState *ps = (volatile PadState *)STRIKE_SET->pads;
     if (ps && STRIKE_SET->r[2] == ~(u32)ps && ps->gen == boot_gen()) return ps;   /* never follow an unchecked pointer */
+#ifdef BE_ALLOC_ATOMIC
+    static const u32 PS_SIZE[1] = {sizeof(PadState)};
+    u32 got;
+    if (!bump_take(&got, PS_SIZE, 1, 64u)) return 0;
+#else
     u32 cur = BUMP_CUR, end = BUMP_END;
     if (end <= cur || end - cur < sizeof(PadState) + 64u) return 0;   /* the native allocator faults on overflow */
     u32 got = FN(BUMP_ALLOC, u32 (*)(u32))(sizeof(PadState));
     if (got != cur) return 0;
+#endif
     ps = (volatile PadState *)got;
     for (u32 i = 0; i < sizeof(PadState); i++) ((volatile u8 *)ps)[i] = 0;
     for (u32 p = 0; p < 16; p++) ps->used[p] = ps->seen[p] = STRIKES->seq[p];   /* old presses don't count */
@@ -899,6 +948,11 @@ static volatile CurveState *curves(void) {
     c->magic = 0; c->pool = c->table = c->used = c->claims = c->misses = 0; c->next = 1;
     c->savelist = c->nsave = c->sc_count = c->sc_bytes = c->sc_status = c->wbuf = 0;
     for (u32 i = 0; i < 32; i++) CLAIMED[i] = 0xFFFFFFFFu;
+#ifdef BE_ALLOC_ATOMIC
+    static const u32 CV_SIZE[4] = {CURVE_POOL_BYTES, CURVE_HANDLES * 4u, CURVE_HANDLES * 2u, SIDECAR_WBUF};
+    u32 b[4];
+    if (bump_take(b, CV_SIZE, 4, 192u)) { c->pool = b[0]; c->table = b[1]; c->savelist = b[2]; c->wbuf = b[3]; }
+#else
     u32 need = CURVE_POOL_BYTES + CURVE_HANDLES * 6u + SIDECAR_WBUF, cur = BUMP_CUR, end = BUMP_END;
     if (end > cur && end - cur >= need + 192u) {          /* the native allocator faults on overflow */
         u32 pool = FN(BUMP_ALLOC, u32 (*)(u32))(CURVE_POOL_BYTES);
@@ -909,6 +963,7 @@ static volatile CurveState *curves(void) {
             c->pool = pool; c->table = table; c->savelist = list; c->wbuf = wbuf;
         }
     }
+#endif
     c->gen = boot_gen(); c->magic = CURVES_MAGIC;
     return c->pool ? c : 0;
 }
@@ -1135,19 +1190,20 @@ __attribute__((used, retain)) void strike_insert(u32 *rec, u32 lr, u32 model, u3
 /* P3 (1.7.1): stock's document reader also reads /Plugins/loaded.xml and /Plugins/index.xml (after a project load, and by
  * their own commands): those are not a project, so they leave LOADSTATE alone (else the 'a project was read' test in
  * strike_toolbar saw a plugin file last and kept the old Note Mod / bar state). */
+/* P3 review: only stock's own folder, the card root's /Plugins/ (its names are absolute literals: /Plugins/loaded.xml,
+ * /Plugins/index.xml), after an optional "<n>:" drive prefix. A project in a folder named Plugins
+ * (/Projects/Plugins/project.xml) is a project: it must still load its own sidecar. */
 static int doc_is_plugin_file(const char *path) {
     static const char dir[] = "/plugins/";
-    for (u32 n = 0; path && path[n] && n < 160u; n++) {
-        u32 i = 0;
-        for (; i < sizeof(dir) - 1u; i++) {
-            char ch = path[n + i];
-            if (ch == '\\') ch = '/';
-            if (ch >= 'A' && ch <= 'Z') ch = (char)(ch + 32);
-            if (ch != dir[i]) break;
-        }
-        if (i == sizeof(dir) - 1u) return 1;
+    if (!path) return 0;
+    u32 n = (path[0] >= '0' && path[0] <= '9' && path[1] == ':') ? 2u : 0u;
+    for (u32 i = 0; i < sizeof(dir) - 1u; i++) {
+        char ch = path[n + i];
+        if (ch == '\\') ch = '/';
+        if (ch >= 'A' && ch <= 'Z') ch = (char)(ch + 32);
+        if (ch != dir[i]) return 0;
     }
-    return 0;
+    return 1;
 }
 #endif
 __attribute__((used, retain)) void doc_begin(const char *path) {
@@ -1369,10 +1425,16 @@ static void mod_cfg(void) {
     if (!boot_gen() || h->tried == boot_gen() + 1u) return;   /* once per boot, success or not */
     h->tried = boot_gen() + 1u;
     h->magic = 0;
+#ifdef BE_ALLOC_ATOMIC
+    static const u32 MC_SIZE[1] = {sizeof(ModCfg) + 32u};
+    u32 p;
+    if (!boot_gen() || !bump_take(&p, MC_SIZE, 1, 192u)) return;
+#else
     u32 need = sizeof(ModCfg) + 32u, cur = BUMP_CUR, end = BUMP_END;
     if (!boot_gen() || end <= cur || end - cur < need + 192u) return;
     u32 p = FN(BUMP_ALLOC, u32 (*)(u32))(need);
     if (p != cur) return;
+#endif
     volatile ModCfg *c = (volatile ModCfg *)((p + 31u) & ~31u);
     for (u32 i = 0; i < sizeof(ModCfg); i++) ((volatile u8 *)c)[i] = 0;
     c->gen = boot_gen(); c->seq = 2; c->magic = MODHEAD_MAGIC;

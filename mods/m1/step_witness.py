@@ -592,7 +592,18 @@ def derive(img, s, doc_read_callers=None):
         pages[img[tb + got["HEADER_DESC_SIZE"] - 2 - BASE]] = t
         for r in range(got["HEADER_ACTIONS"]):
             ids.append(c.u16(tb + got["HEADER_DESC_ACTIONS"] + r * got["HEADER_ACTION_SIZE"] + got["HEADER_ACTION_ID"]))
-    got["ACT_BOUND"] = max(max(ids), got["ACT_BOUND_CODE"])
+    # P3 review: every M4 code immediate in 0x1000..0x10FF (cmp / mov / sub / add forms) bounds our ids too: 1.7.1 has a
+    # movw #0x104C above DRUM_EVENT's 0x1047 bound (1.6.1 0x109A, 1.6.8 0x104A, 1.7.1 0x104C, M). Linear decode of
+    # 0x08100000..M4_DATA_INIT (~0.8 s per base).
+    imms = [0]
+    lo, hi = 0x08100000, s.M4_DATA_INIT
+    for i in c.md.disasm(bytes(img[lo - BASE:hi - BASE]), lo):
+        if i.mnemonic.split(".")[0] in ("cmp", "cmn", "movw", "mov", "movs", "subw", "sub", "subs", "addw"):
+            m = re.search(r"#(0x[0-9a-f]+)$", i.op_str)
+            if m and 0x1000 <= int(m.group(1), 0) <= 0x10FF:
+                imms.append(int(m.group(1), 0))
+    got["ACT_BOUND_IMM"] = max(imms)
+    got["ACT_BOUND"] = max(max(ids), got["ACT_BOUND_CODE"], got["ACT_BOUND_IMM"])
     for name in ("PAGE_SEQ", "PAGE_SEQ_DRUM"):
         if getattr(s, name) not in pages:
             fail(f"{name} {getattr(s, name):#x}: no header template has that page byte")
@@ -609,8 +620,28 @@ def derive(img, s, doc_read_callers=None):
             pg = re.fullmatch(r"ldrb\.w r3, \[r\d, #(0x[0-9a-f]+)\]", bet[j])
             if pg and int(pg.group(1), 0) == got["MODEL_PAGE"] and bet[j + 1] == f"cmp r3, #{s.PAGE_SEQ:#x}":
                 put("TYPE_ONESHOT", int(m.group(1), 0), "BUTTON_EVENT's SEQ button: one-shot type test")
-                if f"cmp r3, #{s.PAGE_SEQ_DRUM:#x}" not in bet[k:k + 40] or f"movs r1, #{s.PAGE_SEQ_DRUM:#x}" not in bet[k:k + 40]:
-                    fail("BUTTON_EVENT: the one-shot SEQ path does not use PAGE_SEQ_DRUM")
+                # P3 review: read the page each path sets, not "some cmp / movs nearby" (PAGE_SEQ's own cmp passed for a
+                # PAGE_SEQ_DRUM of 0x17). Melodic path (fall-through): movs r1, #PAGE_SEQ; bl SET_PAGE. One-shot path (the
+                # beq target): cmp r3, #PAGE_SEQ; beq; cmp r3, #drum; beq; ...; movs r1, #drum; mov r0, r6; bl SET_PAGE.
+                def page_set(at, n):
+                    for q in range(at, min(at + n, len(be) - 3)):
+                        mv = re.fullmatch(r"movs r1, #(0x[0-9a-f]+)", bet[q])
+                        bl = [be[q + d] for d in (1, 2) if be[q + d].mnemonic == "bl"]
+                        if mv and bl:
+                            return int(mv.group(1), 0), _imm(bl[0].op_str)
+                    return None, None
+                mel, setp = page_set(j + 2, 12)
+                tgt = _imm(be[k + 1].op_str)
+                t = next((q for q, i in enumerate(be) if i.address == tgt), None)
+                cq = [q for q in range(t or 0, min((t or 0) + 24, len(be) - 3)) if t is not None
+                      and bet[q] == f"cmp r3, #{s.PAGE_SEQ:#x}" and be[q + 1].mnemonic.startswith("beq")]
+                cm = re.fullmatch(r"cmp r3, #(0x[0-9a-f]+)", bet[cq[0] + 2]) if cq else None
+                drum, setd = page_set(cq[0] + 4, 16) if cq else (None, None)
+                if mel != s.PAGE_SEQ or setp is None or not cm or setd != setp or drum != int(cm.group(1), 0):
+                    fail(f"BUTTON_EVENT: the SEQ button's paths are not melodic movs r1, #PAGE_SEQ; bl SET_PAGE and one-shot "
+                         f"cmp r3, #drum; ...; movs r1, #drum; bl SET_PAGE (found {mel}, {cm and cm.group(1)}, {drum})")
+                if drum != s.PAGE_SEQ_DRUM or s.PAGE_SEQ_DRUM == s.PAGE_SEQ:
+                    fail(f"PAGE_SEQ_DRUM {s.PAGE_SEQ_DRUM:#x}: BUTTON_EVENT's one-shot SEQ path sets page {drum:#x}")
                 break
     else:
         fail("BUTTON_EVENT: no bl; cmp r0, #type; beq; ldrb.w r3, [model, #page]; cmp r3, #PAGE_SEQ (the SEQ button)")
@@ -743,6 +774,53 @@ def derive(img, s, doc_read_callers=None):
     return got
 
 
+# ---- the registry (P3 review): stock's REG_BUILD run in emulation, as test_keys does ---------------------------------
+SU_KEYS = 11                        # m4_step.c: claim() takes this many empty keys, top down from CLAIM_TOP - 1
+# The keys claim() takes per base (typed, M: test_keys' emulated registry). 1.7.1 must take 1.6.8's set: its new plugin
+# block 0x1F2..0x219 has two holes (0x214 / 0x215) that its M7 dispatches, so a CLAIM_TOP above 0x1F2 would take them.
+# What is proven for these keys is parity (test_keys test_claimed_keys_have_no_new_use_on_171), so the set is the witness.
+CLAIM_168 = (0x1E3, 0x1D9, 0x1D1, 0x1D0, 0x1CF, 0x1CE, 0x1C8, 0x1C4, 0x1C3, 0x1C2, 0x1C1)
+CLAIM_KEYS = {"stock_161": (0x1E4, 0x1DA, 0x1D3, 0x1D2, 0x1D1, 0x1D0, 0x1CA, 0x1C6, 0x1C5, 0x1C4, 0x1C3),   # v3.72's
+              "stock_168": CLAIM_168, "stock_171": CLAIM_168}
+# stock keys the compiled step code names (m4_step.c's Note Mod / LFO rows): (title, type, choices), as on 1.6.1
+REG_WANT = {"KEY_LFO_SHAPE": ("LFO Shape", 7, 9), "KEY_LFO_RATE": ("LFO Rate", 10, 0),
+            "KEY_LFO_DEPTH": ("LFO Depth", 10, 0), "KEY_LFO_SRATE": ("LFO Rate", 7, 15)}
+
+
+def registry(img, s):
+    """{key index: (key, title, type, count)} as stock's REG_BUILD leaves the registry (unicorn; ~0.2 s)."""
+    from unicorn import Uc, UC_ARCH_ARM, UC_MODE_THUMB, UC_MODE_MCLASS, UC_HOOK_CODE
+    from unicorn.arm_const import UC_ARM_REG_R0, UC_ARM_REG_PC, UC_ARM_REG_LR, UC_ARM_REG_SP
+    sent, heap = 0x20000100, [0xC0100000]
+    u = Uc(UC_ARCH_ARM, UC_MODE_THUMB | UC_MODE_MCLASS)
+    u.mem_map(0x08000000, 0x200000); u.mem_write(BASE, bytes(img[:0x200000 - (BASE - 0x08000000)]))
+    for a, n in ((0x20000000, 0x20000), (0x24000000, 0x80000), (0x30000000, 0x48000), (0xC0000000, 0x1000000),
+                 (0xE0000000, 0x100000)):
+        u.mem_map(a, n)
+    u.mem_write(sent, b"\xfe\xe7")
+
+    def malloc(uc, a, sz, _):                                  # stock's M4 allocator: a fresh block, 8-aligned
+        n = uc.reg_read(UC_ARM_REG_R0); p = heap[0]; heap[0] += (n + 7) & ~7
+        uc.reg_write(UC_ARM_REG_R0, p); uc.reg_write(UC_ARM_REG_PC, uc.reg_read(UC_ARM_REG_LR))
+    u.hook_add(UC_HOOK_CODE, malloc, begin=s.UI_BUMP_ALLOC, end=s.UI_BUMP_ALLOC)   # = M4_MALLOC on every base
+    u.reg_write(UC_ARM_REG_SP, 0x2001F000); u.reg_write(UC_ARM_REG_LR, sent | 1); u.reg_write(UC_ARM_REG_R0, 0x24070000)
+    u.emu_start(s.REG_BUILD | 1, sent, count=20_000_000)
+    r = struct.unpack("<I", u.mem_read(s.REGISTRY, 4))[0]
+    out = {}
+    for k in range(s.REG_KEYS):
+        e = bytes(u.mem_read(r + k * 32, 32))
+        key, typ = struct.unpack_from("<HB", e)
+        if key:
+            title = bytes(u.mem_read(struct.unpack_from("<I", e, 4)[0], 48)).split(b"\0")[0].decode("latin1")
+            out[k] = (key, title, typ, struct.unpack_from("<I", e, 12)[0])
+    return out
+
+
+def claim_keys(reg, claim_top):
+    """The keys m4_step.c claim() takes from this registry: empty entries, top down from claim_top - 1."""
+    return tuple([k for k in range(claim_top - 1, 0xFF, -1) if k not in reg][:SU_KEYS])
+
+
 TABLE_NAMES = ("DRUM_V_CONTAINER", "DRUM_V_TAB", "DRUM_V_SEQ", "DRUM_V_FIRST", "DRUM_V_PAD", "DRUM_V_STEP_OFFSET",
                "DRUM_V_HELD", "DRUM_V_DEF_VEL", "DRUM_V_DEF_PROB", "DRUM_V_DEF_OFFSET", "DRUM_BAR", "BAR_SLOT0",
                "SLOT_STRIDE", "SLOT_TEXT_OVR", "SLOT_TITLE_OFF", "DRUM_KEYS", "UI_TICK_MS", "EV_ENCODER", "EV_TAB_EVENT",
@@ -763,7 +841,7 @@ READS = ("ANY_SELECTED", "BAR_TEXT", "BUTTON_EVENT", "CONTEXT_GET", "DOC_READ", 
          "SNAPSHOT", "STEP_DEFAULTS_READ", "STEP_EDIT_OFFSET", "STEP_EDIT_PROB", "STEP_EDIT_VEL", "STEP_HAS_NOTE",
          "STEP_LOAD_SITE", "STEP_MATCH", "STEP_PRESS", "STEP_PRESS_SKIP", "STEP_SAVE_SITE", "STEP_TOGGLE", "UI_BUMP_ALLOC",
          "UI_BUMP_CUR", "UI_BUMP_END", "XML_ADD", "XML_FIND", "XML_GET_U32", "XML_SET_U32", "CLAIM_TOP", "KEY_MIDI_CH",
-         "KEY_MIDI_PORT") + TABLE_NAMES + OUR_ACTIONS
+         "KEY_MIDI_PORT") + TABLE_NAMES + OUR_ACTIONS + tuple(REG_WANT)
 
 
 def check(img, s, doc_read_callers=None):
@@ -777,7 +855,16 @@ def check(img, s, doc_read_callers=None):
         bad.append(f"CLAIM_TOP {s.CLAIM_TOP:#x}: must be at most REG_KEYS {got['REG_KEYS']:#x} (claim() scans below it)")
     for n in OUR_ACTIONS:
         if getattr(s, n) <= got["ACT_BOUND"]:
-            bad.append(f"{n} {getattr(s, n):#x}: stock's header actions reach {got['ACT_BOUND']:#x}")
+            bad.append(f"{n} {getattr(s, n):#x}: stock's header actions / M4 immediates reach {got['ACT_BOUND']:#x}")
+    reg = registry(img, s)
+    taken = claim_keys(reg, s.CLAIM_TOP)
+    if taken != CLAIM_KEYS.get(s.module):
+        bad.append(f"CLAIM_TOP {s.CLAIM_TOP:#x}: claim() would take {[hex(k) for k in taken]} from stock's registry, the "
+                   f"reviewed set is {[hex(k) for k in CLAIM_KEYS.get(s.module) or ()]}")
+    for n, want in REG_WANT.items():
+        e = reg.get(getattr(s, n))
+        if not e or e[1:] != want:
+            bad.append(f"{n} {getattr(s, n):#x}: stock's registry has {e and e[1:]}, the step code means {want}")
     if bad:
         raise Refused(f"step witness ({s.label}): the table disagrees with stock's code:\n  " + "\n  ".join(bad))
     return got

@@ -447,6 +447,43 @@ verified. Suites (one full run, run_suites): 12 suites, 466 tests, 94 skipped, 0
 identical. The changed suites (test_step, test_holdstep, test_step_xml, test_keys, test_notemod_real) also pass on the
 1.6.8 and 1.6.1 default builds.
 
+### P3 review (2026-12-07: safety + test review, fixes; still 5.03, new sha below)
+Each finding was reproduced before a change; image fixes are 1.7.1-only (m4_flags), so the five 1.6.x images stay identical.
+- **Step allocations unmasked (safety, medium, real on 1.7.1):** pads(), mod_cfg() and curves() called stock's unlocked bump
+  allocator from the UI task's first header ticks while 1.7.1's plugin manager (pcmStreamer) may still allocate; a
+  preemption between the cursor read and the store hands both sides the same block and the got == cur check passes.
+  `BE_ALLOC_ATOMIC` now also covers m4_step.c: `bump_take()` masks interrupts across the headroom check and every call
+  (the four curve blocks under one mask). The allocator is 19 instructions, never blocks or clears (M), so the mask is
+  short. test_layout AllocAtomic: every bl / blx to UI_BUMP_ALLOC in the step code is inside cpsid i .. msr primask,
+  with a negative control (cpsid turned into nop: reported unmasked).
+- **Plugin-file filter too broad (low, real):** `/plugins/` anywhere in the path also skipped a project saved in a folder
+  named Plugins (it kept the previous project's LOADSTATE and mapped its sidecar indexes onto the old curves). Stock's
+  plugin paths are absolute root literals (M), so doc_is_plugin_file matches only `/Plugins/` at the root after an
+  optional `<n>:` drive prefix. test_step SidecarLoad: `\Projects\Plugins\project.xml` is counted and loads its own
+  sidecar; `0:/Plugins/loaded.xml` is skipped.
+- **Drum slots never backed off (low; the P3 report overstated it):** step_header_before wrote DRUM_KEYS[4..7]
+  unconditionally. `BE_DRUM_SLOT_BACKOFF` (1.7.1): the four slots are bound only while each is empty or one of our
+  claimed keys, and step_header_after draws only when all four are ours (test_step DrumEncoders, both orders).
+- **Witnesses that only the suites backed (test review):** (1) our action ids are now bounded by every M4 code
+  immediate in 0x1000..0x10FF too (1.6.1 0x109A, 1.6.8 0x104A, 1.7.1 0x104C, M; 0x104C was above DRUM_EVENT's 0x1047
+  bound); (2) PAGE_SEQ_DRUM is read from the page BUTTON_EVENT's one-shot path sets (cmp r3, #drum; ...; movs r1, #drum;
+  bl SET_PAGE, the same SET_PAGE as the melodic path's movs r1, #PAGE_SEQ) and must differ from PAGE_SEQ; (3) step_witness
+  runs stock's REG_BUILD in unicorn (~0.1 s) and refuses unless claim()'s eleven keys are the reviewed set (1.6.1 v3.72's,
+  1.6.8's; 1.7.1 = 1.6.8's: a CLAIM_TOP of REG_KEYS would take 0x215 / 0x214) and (4) the KEY_LFO_* the compiled Note Mod
+  rows name carry stock's LFO titles / types / counts. CLAIM_TOP 0x1F3 stays an equivalent mutant (0x1F2 is stock's).
+- **Tests for the other survivors:** the Rig now records the address of every SLOT_SET / SLOT_TITLE / BAR_TEXT /
+  PIANO_SELECTED / NOTE_GET / NOTE_PUT, so test_step checks the drum / piano / AT slot geometry, the title offset, the
+  text-override clear, the selection list and the slot context words; the Sequence-tab test (tab byte 1: nothing bound,
+  keys to stock); FIRST != STEP_OFFSET for strike velocity; the strike windows at 500 / 501 ms and 3000 / 3001 ms; a
+  saved condition wins over a legacy probability byte. test_holdstep: the 150 ms boundary at 149 / 150 / 151 on the pad
+  path and 149 / 150 / 200 on the touch path, both HOLD_TAP sites decode as cmp.w r3, #150, release in the same tick as an
+  encoder 5-8 edit, and held stamps 16-31 (bank 16..31) for both protections.
+- **Mutation re-run:** the test review's survivors and this round's fixes as mutants in a scratch copy (~/bento/p3rmut, 34 mutants): all killed (slot / bar / title / text-override / selection / context geometry, the tab test, FIRST vs STEP_OFFSET, HOLD_TAP 120 / 149 / 151 / 180 / 200 and the unpatched touch site, the protect margins 101 / 149 and 16 stamps in both files, the migration precedence, the strike windows 400 / 501 / 1000 / 2999, the unmasked allocation, the three back-off mutants, the old plugin filter and a missing drive prefix). One back-off mutant did not compile and was re-planted (killed). The witness mutants (ACT ids 0x1048 / 0x104C, PAGE_SEQ_DRUM 0x17 and a stock page change, CLAIM_TOP 0x21A / one below the set, KEY_LFO_*) are refused at build (test_step StepWitness test_review_witnesses).
+
+Build `~/bento/out/m1-p3r`: BE5.03, sha256 `bb3089802f5df90c6b083e932d079520f14cee3f8a12ec46f3a738e76147b5a9`, image 0x195800 B (42,648 B under the ceiling), 71 writes, reversal
+verified. Suites: one full run_suites pass: 12 suites, 484 tests, 94 skipped, 0 failures (test-results-20261207-050053). `tools/test_build_identity.py`: all five 1.6.x images identical; the step suites, test_layout and
+test_notemod_real pass on the 1.6.8 and 1.6.1 default builds. Kit: `flash\bento_enhanced-v5.03`.
+
 Open after P3:
 - Device (checklist): the step UI on SPACED_171T (encoders 5-8, piano 7, hold-to-inspect at 150 ms, defaults / locks,
   strike velocity, AT Rec / Out on the Sequence view); be_step_v1 and cond surviving a 1.7.1 (XML v3) save, and a 1.6.8
@@ -454,7 +491,8 @@ Open after P3:
 - UI bump arena headroom on 1.7.1 (PadState, the 1 MB curve pool, ModCfg) is not measured (48 allocator callers, ~30
   with computed sizes; the plugin manager allocates at boot): the arena is SDRAM 0xC6000000..0xC8000000 (M, witnessed);
   a miss silently disables strike / curves / AT settings. Device: compare 'ram bump free=' with 1.6.8.
-- Runtime writers of DRUM_KEYS / the Sequence key tables through computed pointers are not excluded (I); the C keeps
+- Runtime writers of DRUM_KEYS / the Sequence key tables through computed pointers are not excluded (I); the C (since
+  the P3 review also the drum slots, `BE_DRUM_SLOT_BACKOFF`) keeps
   its back-off (a slot stock fills is left alone).
 - Constants still I on 1.7.1: the LFO list counts / ranges and the scale count are M (emulated registry) but read as
   literals in m4_step.c (no S_ names: unchanged on all bases); the M7 strike velocity formula (trace group) was measured

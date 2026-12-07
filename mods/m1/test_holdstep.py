@@ -104,6 +104,40 @@ class Tests(unittest.TestCase):
         p = Probe(); p.press(0); p.time(5000 + 100); p.release(0)
         self.assertIn(("toggle", 0), p.log, "100 ms is still a tap")
 
+    def test_hold_boundary_exact_on_the_pad_path(self):
+        """P3 review: 100 / 200 ms let any threshold in 101..200 pass. Stock's test is blo (held < threshold = tap), so
+        149 ms is a tap and 150 / 151 ms are holds."""
+        for ms, tap in ((149, True), (150, False), (151, False)):
+            p = Probe(); p.press(0); p.time(5000 + ms); p.release(0)
+            self.assertEqual(("toggle", 0) in p.log, tap, f"{ms} ms")
+
+    def test_hold_boundary_on_the_touch_path(self):
+        """P3 review: the touch release (HOLD_TAP_TOUCH) has its own compare; the only other touch test edits while held,
+        which hides the threshold. Without an edit: 200 ms is a hold, 149 ms a tap."""
+        for ms, tap in ((149, True), (150, False), (200, False)):
+            p = Probe(); xy = 0x2002e000; p.w(xy, 100); p.w(xy + 4, 100)
+            p.call(S.STEP_TOUCH, p.view, xy); p.time(5000 + ms); p.call(S.STEP_TOUCH_RELEASE, p.view)
+            self.assertEqual(("toggle", 8) in p.log, tap, f"{ms} ms")
+
+    def test_both_hold_sites_compare_with_150(self):
+        from capstone import Cs, CS_ARCH_ARM, CS_MODE_THUMB, CS_MODE_MCLASS
+        md = Cs(CS_ARCH_ARM, CS_MODE_THUMB | CS_MODE_MCLASS)
+        stock = Path(sys.argv[1]).read_bytes()
+        for site in (S.HOLD_TAP_PAD, S.HOLD_TAP_TOUCH):
+            with self.subTest(site=hex(site)):
+                ours = next(md.disasm(IMG[site - BASE:site - BASE + 4], site))
+                theirs = next(md.disasm(stock[site - BASE:site - BASE + 4], site))
+                self.assertEqual((theirs.mnemonic, theirs.op_str), ("cmp.w", "r3, #0x3e8"), "stock: 1000 ms")
+                self.assertEqual((ours.mnemonic, ours.op_str), ("cmp.w", "r3, #0x96"), "ours: 150 ms")
+
+    def test_edit_protection_covers_visible_steps_16_to_31(self):
+        """P3 review: no test held a visible step at index >= 16 (stamps 16..31). Bank 16..31 shown from step 0: pad 4 is
+        visible step 20; an edit while held and a release in the same tick must not toggle it."""
+        p = Probe(); p.notes([(20, 2, 101, 64)]); p.w(p.view + X["DRUM_V_STEP_OFFSET"], 16)
+        p.press(4); p.call(S.STEP_EDIT_PROB, p.view, 44); p.release(4)
+        self.assertEqual(p.value(0, 1), cond(44))
+        self.assertFalse(any(x[0] == "toggle" for x in p.log))
+
     def test_long_hold_release_does_not_toggle(self):
         p = Probe(); p.press(0); p.time(6500); p.release(0)
         self.assertNotIn(("toggle", 0), p.log)
@@ -210,6 +244,20 @@ class MultiHold(unittest.TestCase):
         self.assertEqual(w2, 0, "the note on another pad is untouched")
         p.time(5100); p.release(0); p.release(8)
         self.assertFalse(any(x[0] == "toggle" for x in p.log), "edited held steps stay on")
+
+    def test_release_in_the_same_tick_as_an_encoder_5_to_8_edit(self):
+        """P3 review: m4_step.c ages the held stamps itself after encoders 5-8 (protect_release, its own copy of
+        step_edit). The other tests waited 100 ms before releasing, which hid a margin below the 150 ms threshold."""
+        p = self.probe()
+        p.press(0); self.encoder(p, 1, 3); p.release(0)
+        self.assertEqual((self.word(p, 0) >> 13) & 0xF, 3)
+        self.assertFalse(any(x[0] == "toggle" for x in p.log), "no toggle: the edit made it a hold")
+
+    def test_encoder_5_to_8_protection_covers_visible_steps_16_to_31(self):
+        p = self.probe(); p.notes([(20, 2, 0, 100)]); p.w(p.view + X["DRUM_V_STEP_OFFSET"], 16)
+        p.press(4); self.encoder(p, 1, 2); p.release(4)                # pad 4 = visible step 20 (stamp 20)
+        self.assertEqual((self.word(p, 0) >> 13) & 0xF, 2)
+        self.assertFalse(any(x[0] == "toggle" for x in p.log))
 
     def test_any_number_of_held_pads(self):
         p = self.probe()

@@ -259,13 +259,12 @@ class PolyAtReach(unittest.TestCase):
 
 @unittest.skipUnless("-DBE_ALLOC_ATOMIC" in B.BASE_SETTINGS[S.module]["m4_flags"], "the base's black box allocates unmasked")
 class AllocAtomic(unittest.TestCase):
-    def test_black_box_allocations_run_with_interrupts_masked(self):
-        """P0 review (1.7.1): stock's bump allocator is an unlocked load/store of its cursor, and 1.7.1's plugin manager also
-        allocates from it around boot. Every call our M4 code makes to it is inside cpsid i .. msr primask."""
-        lo, hi = LAYOUT["M4_CODE"], LAYOUT["M4_LIMIT"]
+    @staticmethod
+    def calls(img, lo, hi):
+        """[(address, masked)] for every bl / blx to UI_BUMP_ALLOC in [lo, hi) of img (linear decode)."""
         target = S.UI_BUMP_ALLOC
         masked, calls, regs = False, [], {}      # regs: register -> value built by movw/movt or loaded from a literal
-        for ins in md.disasm(bytes(DIAG[lo - BASE:hi - BASE]), lo):
+        for ins in md.disasm(bytes(img[lo - BASE:hi - BASE]), lo):
             ops = [o.strip() for o in ins.op_str.split(",")]
             if ins.mnemonic == "cpsid" and ins.op_str == "i":
                 masked = True
@@ -282,8 +281,30 @@ class AllocAtomic(unittest.TestCase):
                 calls.append((ins.address, masked))
             elif ins.mnemonic == "blx" and (regs.get(ins.op_str, 0) & ~1) == target:
                 calls.append((ins.address, masked))
+        return calls
+
+    def test_black_box_allocations_run_with_interrupts_masked(self):
+        """P0 review (1.7.1): stock's bump allocator is an unlocked load/store of its cursor, and 1.7.1's plugin manager also
+        allocates from it around boot. Every call our M4 code makes to it is inside cpsid i .. msr primask."""
+        calls = self.calls(DIAG, LAYOUT["M4_CODE"], LAYOUT["M4_LIMIT"])
         self.assertEqual(len(calls), 2, calls)
         self.assertTrue(all(m for _, m in calls), [hex(a) for a, m in calls if not m])
+
+    @unittest.skipIf("step" in OMITTED, "step is not in this image")
+    def test_step_allocations_run_with_interrupts_masked(self):
+        """P3 review (1.7.1): the step code allocates PadState, ModCfg and the curve pool from the UI task's first header
+        ticks, while the plugin manager may still be allocating. Every call to UI_BUMP_ALLOC in the step code is inside
+        cpsid i .. msr primask (m4_step.c bump_take). Negative control: the same image with its cpsid i turned into nops
+        is reported unmasked."""
+        lo, hi = LAYOUT["STEP_CODE"], LAYOUT["STEP_LIMIT"]
+        calls = self.calls(DIAG, lo, hi)
+        self.assertGreaterEqual(len(calls), 1, "the step code allocates (PadState, ModCfg, curves)")
+        self.assertTrue(all(m for _, m in calls), [hex(a) for a, m in calls if not m])
+        img = bytearray(DIAG)
+        for ins in md.disasm(bytes(img[lo - BASE:hi - BASE]), lo):
+            if ins.mnemonic == "cpsid" and ins.op_str == "i":
+                img[ins.address - BASE:ins.address - BASE + 2] = b"\x00\xbf"   # nop
+        self.assertFalse(any(m for _, m in self.calls(img, lo, hi)), "control: unmasked calls are seen as unmasked")
 
 
 @unittest.skipUnless(PACKED, "the base keeps the 1.6.x layout")

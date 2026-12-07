@@ -364,7 +364,11 @@ hold-to-inspect, `be_step_v1` save / load with the legacy migration, strike velo
 +0x40, piano view +0xB0, slot stride 0x470, UI event ids +2: `EV_ENCODER` 0xD1, tabs 0x4B..0x4D). Not on 1.7.1: the Note
 Mod button (the M7 `nmod` group is left out, so the button and its bar are hidden: `BE_NO_NMOD`), the External INST rows
 and Mod Matrix (`mx`), curves on internal instruments (`inta_curve`). Stock 1.7.1's document reader also reads
-`/Plugins/*.xml`; those reads leave the project's load state alone (`BE_DOC_SKIP_PLUGINS`).
+`/Plugins/*.xml`; those reads (only the card root's `/Plugins/`, after an optional drive prefix: a project in a folder
+named Plugins is still a project) leave the project's load state alone (`BE_DOC_SKIP_PLUGINS`). P3 review: the step
+code's allocations (strike state, Note Mod / modulation settings, the curve pool) run with interrupts masked like the
+black box's (`BE_ALLOC_ATOMIC`, m4_step.c `bump_take`), and drum slots 5-8 are bound only while each is empty or holds
+one of our keys (`BE_DRUM_SLOT_BACKOFF`; the piano slots already backed off).
 
 ## Not yet
 

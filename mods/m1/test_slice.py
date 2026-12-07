@@ -251,7 +251,8 @@ class Alignment(unittest.TestCase):
         # BE_TRACE_STATS_ONLY (no per-event trace records on 1.7.1)
         flags = {"stock_161": [], "stock_168": ["-mstrict-align", "-DBE_REC_WORD_LOG"],
                  "stock_171": ["-mstrict-align", "-DBE_REGION_UNTAKEN", "-DBE_ALLOC_ATOMIC", "-DBE_TRACE_STATS_ONLY",
-                               "-DBE_DOC_SKIP_PLUGINS"]}[S.module]   # P3: doc_begin ignores /Plugins/*.xml
+                               "-DBE_DOC_SKIP_PLUGINS", "-DBE_DRUM_SLOT_BACKOFF"]}[S.module]   # P3: doc_begin ignores /Plugins/*.xml;
+        # P3 review: drum slots 5-8 back off when stock fills one
         sys.path.insert(0, str(Path(__file__).resolve().parent))
         import build
         self.assertEqual(list(build.BASE_SETTINGS[S.module]["m4_flags"]), flags)

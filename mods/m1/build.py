@@ -118,10 +118,12 @@ BASE_SETTINGS = {
     # stock view field / slot / event id / key it names is a table entry read back from stock's code (step_witness.py).
     # BE_DOC_SKIP_PLUGINS (m4_step.c doc_begin): stock's document reader also reads /Plugins/*.xml; those leave LOADSTATE
     # alone. doc_read_callers: DOC_READ's bl callers per base (a new reader refuses the build until reviewed). nmod stays out,
-    # so m4_step.c hides the Note Mod button (BE_NO_NMOD).
+    # so m4_step.c hides the Note Mod button (BE_NO_NMOD). P3 review: BE_ALLOC_ATOMIC also masks the step code's bump
+    # allocations (m4_step.c bump_take: PadState, ModCfg, the curve pool); BE_DOC_SKIP_PLUGINS matches only the root's
+    # /Plugins/; BE_DRUM_SLOT_BACKOFF (m4_step.c drum_slots_ours): drum slots 5-8 are bound only while each is empty or ours.
     "stock_171": dict(version="5.03", proven_max=0x19FE98, doc_read_callers=6,
                       m4_flags=("-mstrict-align", "-DBE_REGION_UNTAKEN", "-DBE_ALLOC_ATOMIC", "-DBE_TRACE_STATS_ONLY",
-                                "-DBE_DOC_SKIP_PLUGINS"),
+                                "-DBE_DOC_SKIP_PLUGINS", "-DBE_DRUM_SLOT_BACKOFF"),
                       m7_flags=("-DBE_NOTES_ABOVE_127", "-DBE_PLAY_COUNT_WRAP", "-DBE_TRACE_STATS_ONLY", "-DBE_MSENT_DRUM_MAP",
                                 "-DBE_COND_RECLAIM"),
                       groups=("trace", "bbox", "poly_cap", "poly_at", "cond_engine", "retrig", "cond_ui", "step"),

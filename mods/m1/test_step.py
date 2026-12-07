@@ -104,6 +104,7 @@ class Rig:
         w32(u, VIEW + X["DRUM_V_SEQ"], 0x1234); w32(u, VIEW + X["DRUM_V_CONTAINER"], CONT); w32(u, VIEW + X["DRUM_V_PAD"], 2)
         w32(u, VIEW + X["PIANO_V_NOTE_CTX"], 0x5678)                   # piano view: sequence context
         self.notes = []; self.attrs = {}; self.log = []; self.selected_steps = set()
+        self.addrs = []                                    # P3 review: (call, r0, r1) of the slot / bar / selection calls
         self.files = {}; self.fils = {}; self.opened = []
         u.hook_add(UC_HOOK_CODE, self.hook)
 
@@ -136,12 +137,14 @@ class Rig:
         elif a == XML_SET:
             self.attrs[self._last] = r(1); self.ret()
         elif a == NOTE_GET:
+            self.addrs.append(("get", r(0), r(1)))
             i = r(1)
             if i < len(self.notes):
                 u.mem_write(r(2), struct.pack("<6I", *self.notes[i])); self.ret(1)
             else:
                 self.ret(0)
         elif a == NOTE_PUT:
+            self.addrs.append(("put", r(0), r(1)))
             rec = list(struct.unpack("<6I", u.mem_read(r(1), 24)))
             for n in self.notes:
                 if n[3] == rec[3]: n[:] = rec
@@ -161,9 +164,11 @@ class Rig:
             if sel: u.mem_write(r(1), struct.pack("<6I", *sel[0]))
             self.ret(1 if sel else 0)
         elif a == PIANO_SELECTED:
+            self.addrs.append(("selected", r(0), r(1)))
             if self.notes: u.mem_write(r(3), struct.pack("<6I", *self.notes[0]))
             self.ret()
         elif a == SLOT_SET:
+            self.addrs.append(("slot", r(0), r(1)))
             self.log.append(("slot", r(1), r(2))); self.ret()
         elif a == S.BAR_SET:                                     # bar set (bar, {ctx[8]; key[8]; val[8]})
             d = r(1)
@@ -198,8 +203,10 @@ class Rig:
             u.reg_write(UC_ARM_REG_R0, 1)
             u.reg_write(UC_ARM_REG_SP, sp + 8); u.reg_write(UC_ARM_REG_PC, r32(u, sp + 4))
         elif a == SLOT_TITLE:
+            self.addrs.append(("title", r(0), cstr(u, r(1))))
             self.log.append(("title", cstr(u, r(1)))); self.ret()
         elif a == BAR_TEXT:
+            self.addrs.append(("text", r(0), r(1)))
             self.log.append(("text", r(1), cstr(u, r(2)) if r(2) else None)); self.ret()
         elif a == S.STEP_HAS_NOTE:                                     # step has a note? (view, visible idx)
             step = r32(u, VIEW + X["DRUM_V_FIRST"]) + r(1)
@@ -635,6 +642,29 @@ class StepWitness(unittest.TestCase):
         self.assertIn("ACT_STRIKE", self.refused(s=Over(ACT_STRIKE=self.got["ACT_BOUND"])))
         self.assertIn("KEY_MIDI_CH", self.refused(s=Over(KEY_MIDI_CH=0x11)))
 
+    def test_review_witnesses(self):
+        """P3 review: four values that only the suites caught now refuse the build. (1) Our action ids stay above every M4
+        code immediate in 0x1000..0x10FF, not only DRUM_EVENT's bound (1.7.1 has a movw #0x104C above its 0x1047).
+        (2) PAGE_SEQ_DRUM is the page BUTTON_EVENT's one-shot path sets (PAGE_SEQ's own cmp let 0x17 through).
+        (3) claim()'s eleven keys, from stock's registry builder run in emulation, are the reviewed set (1.7.1: 1.6.8's;
+        a CLAIM_TOP of REG_KEYS would take 0x215 / 0x214, which 1.7.1's M7 dispatches). (4) The LFO keys the compiled
+        Note Mod rows name carry stock's LFO parameters."""
+        class Over:
+            def __init__(o, **kw): o.kw, o.label, o.module = kw, S.label, S.module
+            def __getattr__(o, n): return o.kw[n] if n in o.kw else getattr(S, n)
+        self.assertGreaterEqual(self.got["ACT_BOUND_IMM"], self.got["ACT_BOUND_CODE"])
+        self.assertIn("ACT_NM", self.refused(s=Over(ACT_NM=self.got["ACT_BOUND_IMM"])))
+        self.assertIn("PAGE_SEQ_DRUM", self.refused(s=Over(PAGE_SEQ_DRUM=S.PAGE_SEQ)))
+        at, _ = self.find(S.BUTTON_EVENT, 0xA00, rf"movs r1, #({S.PAGE_SEQ_DRUM:#x})")
+        self.assertIn("the SEQ button's paths", self.refused(self.patched(at, f"movs r1, #{S.PAGE_SEQ_DRUM + 1:#x}")),
+                      "stock's one-shot path setting another page")
+        top = max(self.w.CLAIM_KEYS[S.module])
+        self.assertIn("claim() would take", self.refused(s=Over(CLAIM_TOP=top)))
+        if S.REG_KEYS != S.CLAIM_TOP:
+            self.assertIn("0x215", self.refused(s=Over(CLAIM_TOP=S.REG_KEYS)))
+        self.assertIn("KEY_LFO_SHAPE", self.refused(s=Over(KEY_LFO_SHAPE=S.KEY_LFO_SHAPE + 1)))
+        self.assertIn("KEY_LFO_SRATE", self.refused(s=Over(KEY_LFO_SRATE=S.KEY_LFO_RATE)))
+
     def test_grep_gate_refuses_a_literal_view_offset(self):
         import tempfile, shutil
         here = Path(__file__).resolve().parent
@@ -705,6 +735,12 @@ class SaveLoad(unittest.TestCase):
         self.assertEqual(((rec[0] >> 8) & 0xFF, rec[5]), (50, 0), "plain probability untouched, no lock data invented")
         rec = self.run_load(note(0, prob=120), {"be_step_v1": step_make(hits=2)})
         self.assertEqual(fields(rec[5]), (21, 2, 3, 0), "migration keeps retrigger settings")
+
+    def test_saved_condition_wins_over_a_legacy_probability_byte(self):
+        """P3 review: a note with both a be_step_v1 condition and a 100..173 probability byte keeps the word's condition;
+        the byte is still cleared (Always)."""
+        rec = self.run_load(note(0, prob=120), {"be_step_v1": step_make(cond=5, hits=2)})
+        self.assertEqual(((rec[0] >> 8) & 0xFF, fields(rec[5])), (0, (5, 2, 3, 0)))
 
 class DrumEncoders(unittest.TestCase):
     def setup(self):
@@ -784,7 +820,84 @@ class DrumEncoders(unittest.TestCase):
         self.assertEqual(g.u.reg_read(UC_ARM_REG_R3), VIEW + 0x11000, "displaced add replayed")
         self.assertEqual(g.u.reg_read(UC_ARM_REG_SP), STACK)
 
+    # ---- P3 review: how the C uses the moved geometry (the Rig used to log only keys / values / text) ----
+    def test_slots_5_to_8_at_the_bar_geometry(self):
+        """Slot i (5-8) at VIEW + DRUM_BAR + BAR_SLOT0 + (4 + i) x SLOT_STRIDE (1.7.1 moved the stride 0x468 -> 0x470),
+        its title at slot + SLOT_TITLE_OFF, its text override byte cleared; the bar text calls get the bar."""
+        bar = VIEW + X["DRUM_BAR"]
+        slots = [bar + X["BAR_SLOT0"] + (4 + i) * X["SLOT_STRIDE"] for i in range(4)]
+        g = Rig(); g.notes = [note(4, word=step_make(hits=3))]; g.selected_steps = {4}
+        for sl in slots:
+            g.u.mem_write(sl + X["SLOT_TEXT_OVR"], bytes([0x5A]))
+        g.drum_header()
+        self.assertEqual([(a, k) for c, a, k in g.addrs if c == "slot"], list(zip(slots, CLAIMED[:4])))
+        self.assertEqual([(a, t) for c, a, t in g.addrs if c == "title"],
+                         [(sl + X["SLOT_TITLE_OFF"], t) for sl, t in zip(slots, ("Condition", "Retrig", "Division", "Ramp"))])
+        self.assertEqual([bytes(g.u.mem_read(sl + X["SLOT_TEXT_OVR"], 1)) for sl in slots], [bytes(1)] * 4, "override cleared")
+        g = Rig(); g.drum_header()                                   # nothing selected: "--" on the drum bar
+        self.assertEqual([(a, i) for c, a, i in g.addrs if c == "text"], [(bar, 4 + i) for i in range(4)])
+
+    def test_sequence_tab_leaves_the_slots_and_keys_alone(self):
+        """drum_step_view's tab test (DRUM_V_TAB moved +0x40 on 1.7.1): on the Sequence tab (tab byte 1) the header binds
+        nothing, draws nothing, and encoders 5-8's keys go to stock."""
+        g = self.setup()                                             # Step tab: keys claimed and bound
+        g.u.mem_write(S.DRUM_KEYS + 8, bytes(8))
+        g.u.mem_write(VIEW + X["DRUM_V_TAB"], bytes([1]))
+        g.log.clear(); g.addrs.clear(); g.drum_header()
+        self.assertEqual(struct.unpack("<8H", g.u.mem_read(S.DRUM_KEYS, 16))[4:], (0, 0, 0, 0), "slots 5-8 left alone")
+        self.assertFalse([x for x in g.addrs if x[0] in ("slot", "title", "text")])
+        self.assertIn("stock-header", g.log)
+        g.u.reg_write(UC_ARM_REG_SP, STACK)
+        for i, v in enumerate((VIEW, CLAIMED[1], 3)):
+            g.u.reg_write(UC_ARM_REG_R0 + i, v)
+        g.u.reg_write(UC_ARM_REG_LR, SENT | 1)
+        g.u.emu_start(DRUM_ENCODER | 1, DRUM_ENCODER + 4, count=200000)
+        self.assertEqual(g.u.reg_read(UC_ARM_REG_PC), DRUM_ENCODER + 4, "our hook passed the key to stock")
+        self.assertEqual([n[5] for n in g.notes], [0, 0, 0], "no step edited")
+
+    def test_a_stock_key_in_slots_5_to_8_is_left_alone(self):
+        """P3 review (1.7.1, BE_DRUM_SLOT_BACKOFF): stock leaves slots 5-8 empty (step_witness, M); if a writer we have
+        not seen fills one, none of the four is bound and the bar is not drawn. 1.6.x: overwritten, as before."""
+        import build
+        g = Rig(); g.notes = [note(4)]; g.selected_steps = {4}
+        g.u.mem_write(S.DRUM_KEYS + 2 * 6, struct.pack("<H", 0x30))   # slot 7 holds a key that is not ours
+        g.drum_header()
+        keys = struct.unpack("<8H", g.u.mem_read(S.DRUM_KEYS, 16))[4:]
+        if "-DBE_DRUM_SLOT_BACKOFF" in build.BASE_SETTINGS[S.module]["m4_flags"]:
+            self.assertEqual(keys, (0, 0, 0x30, 0))
+            self.assertFalse([x for x in g.addrs if x[0] in ("slot", "title", "text")])
+            g = self.setup()                                         # bound first, then stock takes slot 7
+            g.u.mem_write(S.DRUM_KEYS + 2 * 6, struct.pack("<H", 0x30)); g.addrs.clear(); g.drum_header()
+            self.assertEqual(struct.unpack("<8H", g.u.mem_read(S.DRUM_KEYS, 16))[4:], (CLAIMED[0], CLAIMED[1], 0x30, CLAIMED[3]))
+            self.assertFalse([x for x in g.addrs if x[0] in ("slot", "title", "text")], "no slot drawn over stock's")
+        else:
+            self.assertEqual(keys, tuple(CLAIMED[:4]))
+
 class Piano(unittest.TestCase):
+    def test_selection_context_and_slot_7_addresses(self):
+        """P3 review: PIANO_SEL and PIANO_V_NOTE_CTX moved +0xB0 on 1.7.1. The selection read gets (VIEW, VIEW + PIANO_SEL),
+        the edit walks NOTE_GET / NOTE_PUT over VIEW + PIANO_SEL, slot 7's context word is the view's note context, and
+        the slot / title / text calls use the piano bar's geometry."""
+        g = Rig(); g.notes = [note(2, nid=9)]
+        w32(g.u, VIEW + X["PIANO_SLOT_CTX"] + 4 * 6, 0xDEAD)
+        g.call(PIANO_HEADER, VIEW)
+        sel = VIEW + X["PIANO_SEL"]
+        self.assertEqual([(a, b) for c, a, b in g.addrs if c == "selected"], [(VIEW, sel)])
+        self.assertEqual(r32(g.u, VIEW + X["PIANO_SLOT_CTX"] + 4 * 6), 0x5678, "slot 7's context = the view's note context")
+        bar = VIEW + X["PIANO_BAR"]; slot = bar + X["BAR_SLOT0"] + 6 * X["SLOT_STRIDE"]
+        self.assertEqual([a for c, a, _ in g.addrs if c == "slot"], [slot])
+        self.assertEqual([a for c, a, _ in g.addrs if c == "title"], [slot + X["SLOT_TITLE_OFF"]])
+        self.assertEqual({(a, i) for c, a, i in g.addrs if c == "text"}, {(bar, 6)})
+        key = struct.unpack("<H", g.u.mem_read(VIEW + X["PIANO_SLOT_KEYS"] + 12, 2))[0]
+        ev = 0x20100000
+        g.u.mem_write(ev, struct.pack("<5I", X["EV_ENCODER"], 0, key, 3, 0))
+        g.addrs.clear()
+        g.call(PIANO_EVENT, VIEW, ev)
+        walked = {a for c, a, _ in g.addrs if c in ("get", "put")}
+        self.assertEqual(walked, {sel}, "the edit reads and writes the selection list")
+        self.assertIn("put", {c for c, _, _ in g.addrs})
+
+
     def test_condition_on_slot_7_and_edit_commits(self):
         g = Rig(); g.notes = [note(2, nid=9)]
         g.call(PIANO_HEADER, VIEW)
@@ -838,6 +951,17 @@ class AtSettings(unittest.TestCase):
         self.assertIn(("slot", out, 1), g.log, "AT Out: Poly")
         self.assertIn(("title", "AT Rec"), g.log)
         self.assertEqual(self.slot_key(g, 6), 0, "note-edit Condition slot untouched in Sequence view")
+
+    def test_slots_5_and_6_context_and_geometry(self):
+        """P3 review: AT Rec / Out's slot context words are the view's note context (PIANO_V_NOTE_CTX, moved +0xB0 on
+        1.7.1), and the slot / title / text calls use the piano bar's geometry."""
+        g = self.rig()
+        bar = VIEW + X["PIANO_BAR"]
+        slots = [bar + X["BAR_SLOT0"] + s * X["SLOT_STRIDE"] for s in (4, 5)]
+        self.assertEqual([r32(g.u, VIEW + X["PIANO_SLOT_CTX"] + 4 * s) for s in (4, 5)], [0x5678, 0x5678])
+        self.assertEqual([a for c, a, _ in g.addrs if c == "slot"], slots)
+        self.assertEqual([a for c, a, _ in g.addrs if c == "title"], [sl + X["SLOT_TITLE_OFF"] for sl in slots])
+        self.assertEqual({(a, i) for c, a, i in g.addrs if c == "text"}, {(bar, 4), (bar, 5)})
 
     def test_turning_sets_the_selected_track_and_publishes(self):
         g = self.rig(selected=2)
@@ -1048,6 +1172,24 @@ class StrikeVelocity(unittest.TestCase):
         self.tap(g, 3)
         self.assertEqual([(n[1] // 960, n[4] >> 16) for n in g.notes], [(19, 64)])
 
+    def test_visible_window_and_pad_bank_differ(self):
+        """P3 review: the test above set FIRST = STEP_OFFSET = 16, so swapping them changed nothing. Window from step 8
+        (FIRST), pads on bank 16..31 (STEP_OFFSET): pad 3 is step 19, visible index 11."""
+        g = self.rig(base=8); w32(g.u, VIEW + X["DRUM_V_STEP_OFFSET"], 16)
+        self.strike(g, 1, 64, pad=3)
+        w32(g.u, S.UI_TICK_MS, 5000)
+        g.call(S.STEP_PRESS, VIEW, 3)                    # physical pad 3
+        g.call(S.STEP_TOGGLE, VIEW, 11)                  # stock's toggle gets the visible index
+        self.assertEqual([(n[1] // 960, n[4] >> 16) for n in g.notes], [(19, 64)])
+
+    def test_pending_strike_window_is_3_seconds(self):
+        """P3 review: STRIKE_WINDOW_MS (press to toggle) pinned at its boundary: 3000 ms takes the strike, 3001 does not."""
+        for ms, vel in ((3000, 37), (3001, 100)):
+            g = self.rig(); self.strike(g, 1, 37)
+            w32(g.u, S.UI_TICK_MS, 5000); g.call(S.STEP_PRESS, VIEW, 4)
+            w32(g.u, S.UI_TICK_MS, 5000 + ms); g.call(S.STEP_TOGGLE, VIEW, 4)
+            self.assertEqual([n[4] >> 16 for n in g.notes], [vel], f"{ms} ms")
+
     @unittest.skipUnless(S.has("DRUM_MENU_SITE") and S.has("DRUM_MENU_TABLE"), "the drum menu entries are not reviewed on this base")
     def test_drum_menu_is_stock(self):
         stock = Path(sys.argv[1]).read_bytes()
@@ -1123,7 +1265,7 @@ class NoteModSeq(unittest.TestCase):
 
     def test_piano_bar_shows_note_mod_and_edits_the_track(self):
         g = self.rig()
-        g.u.mem_write(VIEW + X["DRUM_V_TAB"], b"")                       # a piano view object, not the drum Step view
+        g.u.mem_write(VIEW + X["DRUM_V_TAB"], b"\x01")                       # a piano view object, not the drum Step view
         self.assertEqual(self.press(g, PIANO_EVENT), 0, "handled")
         g.log.clear(); g.call(PIANO_HEADER, VIEW)
         keys = [struct.unpack("<H", g.u.mem_read(VIEW + X["PIANO_SLOT_KEYS"] + 2 * s, 2))[0] for s in range(6)]
@@ -1309,6 +1451,12 @@ class StrikeInsert(unittest.TestCase):
     def test_stale_strike_is_ignored(self):
         g = self.rig(); self.press(g, 5, 44, 10000)
         self.assertEqual(self.insert(g, note(2, nid=0), 10600)[4] >> 16, 100)
+
+    def test_fresh_window_is_500_ms_after_the_tick_that_saw_it(self):
+        """P3 review: STRIKE_FRESH_MS pinned at its boundary (first seen at 10000: 10500 fresh, 10501 stale)."""
+        for ms, vel in ((10500, 44), (10501, 100)):
+            g = self.rig(); self.press(g, 5, 44, 10000)
+            self.assertEqual(self.insert(g, note(2, nid=0), ms)[4] >> 16, vel, ms)
 
     def test_recorded_word_log(self):
         """1.6.8 (BE_REC_WORD_LOG): the black box counts melodic recording inserts (MEL_NOTE_ON) and keeps the
@@ -1499,7 +1647,7 @@ class SidecarLoad(unittest.TestCase):
         document is remembered, as before (byte-identical)."""
         g = self.rig()
         before = bytes(g.u.mem_read(D2 + 0x1E80, 0xB8))
-        for path in ("/Plugins/index.xml", "/plugins/LOADED.XML", r"\Plugins\index.xml"):
+        for path in ("/Plugins/index.xml", "/plugins/LOADED.XML", r"\Plugins\index.xml", "0:/Plugins/loaded.xml"):
             g.u.mem_write(self.PATH, path.encode() + bytes(1))
             g.u.reg_write(UC_ARM_REG_R0, self.PATH); g.u.reg_write(UC_ARM_REG_SP, STACK)
             g.u.emu_start(S.DOC_READ | 1, S.DOC_READ + 4, count=200000)
@@ -1513,6 +1661,18 @@ class SidecarLoad(unittest.TestCase):
         g.u.reg_write(UC_ARM_REG_R0, self.PATH); g.u.reg_write(UC_ARM_REG_SP, STACK)
         g.u.emu_start(S.DOC_READ | 1, S.DOC_READ + 4, count=200000)
         self.assertEqual(r32(g.u, D2 + 0x1E80 + 4), r32(self.rig().u, D2 + 0x1E80 + 4) + 1, "the next project is counted")
+
+    def test_a_project_in_a_folder_named_plugins_is_a_project(self):
+        """P3 review: only the card root's /Plugins/ is stock's; a project saved as 'Plugins' (/Projects/Plugins/...) is
+        counted and loads its own sidecar (the first filter matched /plugins/ anywhere: this project kept the previous
+        project's LOADSTATE and curves)."""
+        proj = r"\Projects\Plugins\project.xml"
+        g = self.rig(project=proj, files={r"\Projects\Plugins\curves.bnt": sidecar(self.CURVES)})
+        self.assertEqual(r32(g.u, D2 + 0x1E80 + 4), r32(self.rig().u, D2 + 0x1E80 + 4), "counted like any project")
+        self.assertEqual(cstr(g.u, D2 + 0x1E80 + 24), proj, "LOADSTATE holds this project's path")
+        w = (0xB7 << 24) | (1 << 3)                                  # curve note, sidecar index 1
+        self.assertEqual(self.load(g, w) >> 24, 0xB7, "its own sidecar's curve attached")
+        self.assertIn(r"\Projects\Plugins\curves.bnt", g.opened)
 
     def load(self, g, word):
         sp = STACK - 0x100
