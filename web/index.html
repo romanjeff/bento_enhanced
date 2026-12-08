@@ -16,6 +16,9 @@
   <h1>bento_enhanced patcher</h1>
   <p class="lede">Make a bento_enhanced flashing kit for your Bento from your own copy of the official
   1010music firmware. Everything happens in this page, on your device: your files are never uploaded.</p>
+  <p class="standard">The standard build: <strong><span class="rec-version">BE5.05</span> on stock
+  <span class="rec-base">1.7.1</span></strong> <span id="rec-status"></span>.
+  The previous line (<span id="legacy-list">BE4.47 on stock 1.6.8</span>) stays available.</p>
 </header>
 
 <section class="notice" aria-label="Before you start">
@@ -29,10 +32,19 @@
 </section>
 
 <section>
+  <h2><span class="num">0</span> Update your Bento to stock <span class="rec-base">1.7.1</span></h2>
+  <p>bento_enhanced <span class="rec-version">BE5.05</span> is built on the official firmware
+  <strong><span class="rec-base">1.7.1</span></strong>. If your Bento runs anything older, update it to stock
+  <span class="rec-base">1.7.1</span> first, the official way, with the files and instructions from
+  <a href="https://1010music.com/downloads" rel="noreferrer">1010music's downloads page</a> (Bento section). Check
+  that it boots and that your projects open. <strong>Back up your SD card before you update:</strong> stock
+  <span class="rec-base">1.7.1</span> saves projects in a newer format, and older firmware may not open them again.</p>
+</section>
+
+<section>
   <h2><span class="num">1</span> Your stock firmware</h2>
-  <p>Download firmware <strong><span id="base-version">1.6.8</span></strong>, exactly that version, from
-  <a href="https://1010music.com/downloads" rel="noreferrer">1010music's downloads page</a> (Bento section).
-  Then drop the downloaded zip here, or its two files <code>bento1.bin</code> and <code>bento2.bin</code>.
+  <p>Drop the stock <span class="rec-base">1.7.1</span> download from 1010music here (the zip), or its two files
+  <code>bento1.bin</code> and <code>bento2.bin</code>. To make the previous line instead, drop stock 1.6.8.
   File names don't matter: each file is recognised by its contents (its SHA-256 checksum), and anything but
   the exact official files is refused.</p>
   <div id="drop" class="drop" role="button" tabindex="0" aria-describedby="drop-hint">
@@ -46,14 +58,23 @@
 
 <section>
   <h2><span class="num">2</span> Release</h2>
-  <label for="release">bento_enhanced version</label>
-  <select id="release"><option>loading...</option></select>
+  <label for="release">bento_enhanced version for stock <span id="list-base">1.7.1</span></label>
+  <select id="release" disabled><option>loading...</option></select>
+  <p id="pick-first" class="known">The list follows your <code>bento1.bin</code>: drop your stock files first.</p>
   <p id="load-status" class="status" aria-live="polite">Loading the release list...</p>
-  <p class="known"><strong>Use BE4.47, not BE4.46:</strong> BE4.46 can sometimes reset-loop before the boot screen.
-  BE4.47 removes the cause found, and no loop has been seen on it. To recover a looping BE4.46: unplug USB, hold power
-  past the bootloader screen until the Bento switches off, leave it off a while, then power on. If it still loops,
-  install stock 1.6.8 once from the kit's <code>03_RESTORE_STOCK</code> (bootloader screen, REC) and boot it. Then
-  install BE4.47.</p>
+  <div id="legacy-note" class="legacy" hidden>
+    <p><strong>This is the previous line, on stock 1.6.8.</strong> The standard build is
+    <span class="rec-version">BE5.05</span> on stock <span class="rec-base">1.7.1</span>: update your Bento to stock
+    <span class="rec-base">1.7.1</span> from 1010music, then come back with those files. The 5.x line leaves out a
+    few things this one has (hold shortcuts, Note Mod, aftertouch curves on Bento's own instruments, MIDI note 0 on
+    External tracks): see the release notes. This line works as before as long as 1010music offers the 1.6.8
+    download.</p>
+    <p><strong>Use BE4.47, not BE4.46:</strong> BE4.46 can sometimes reset-loop before the boot screen.
+    BE4.47 removes the cause found, and no loop has been seen on it. To recover a looping BE4.46: unplug USB, hold power
+    past the bootloader screen until the Bento switches off, leave it off a while, then power on. If it still loops,
+    install stock 1.6.8 once from the kit's <code>03_RESTORE_STOCK</code> (bootloader screen, REC) and boot it. Then
+    install BE4.47.</p>
+  </div>
   <div id="test-builds" class="testbuild" hidden>
     <p><strong>Test builds:</strong> <span id="test-builds-list"></span>, in the list under "Test builds".
     A test build is published <strong>before</strong> it has been tested on hardware, so that it can be tested.
@@ -98,13 +119,16 @@
     not into a folder, replacing any there. Eject the card properly.</li>
     <li>Put the card in the Bento. <strong>Long-press power</strong> to start the bootloader, then press
     <strong>REC</strong> to install. Don't switch the Bento off while it installs.</li>
-    <li>The boot screen shows the version (for example <code>BE4.47</code>).</li>
+    <li>The boot screen shows the version (for example <code>BE5.05</code>).</li>
   </ol>
   <p>On a phone or tablet you also need a way to copy files to the SD card (a card reader).</p>
   <h3>Back to stock</h3>
   <p>Do the same with the two files from <code>03_RESTORE_STOCK</code>: that is the official firmware,
   installed the official way. <strong>Projects that use the mod's features are not supported on stock
   firmware</strong>: they usually open but may not play correctly. Keep a backup of any project you care about.</p>
+  <p>The kit's stock files are the version you gave (1.7.1 or 1.6.8). To go from 5.x back to the previous line,
+  make the v4.47 kit here from stock 1.6.8 and install it the same way. Projects saved on 1.7.1 may not open on
+  1.6.8: use the copies you kept from before the update.</p>
 </section>
 
 <footer>

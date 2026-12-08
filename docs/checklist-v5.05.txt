@@ -1,0 +1,109 @@
+bento_enhanced v5.05 on stock 1.7.1 - device checklist
+======================================================
+
+Kit: bento_enhanced-v5.05, boot label BE5.05 (made by tools\make_kit.py from stock 1.7.1; its SHA256SUMS.txt covers
+every file).
+  01_TEST_FIRMWARE   bento1.bin = the 5.05 image (sha256 9c75f51bfbca4315628403605e0a1255c1f94ef3f1dbfd11efdb13319ec8d694),
+                     bento2.bin = stock 1.7.1's, unchanged
+  03_RESTORE_STOCK   stock 1.7.1 (bento1.bin sha256 565ae126..., bento2.bin): the way back
+  SHA256SUMS.txt     hashes of every file in the kit
+  manifest.json      what the image contains (groups, addresses, every write)
+  DEVICE_CHECKLIST.txt  this file (docs\checklist-v5.05.txt)
+Image commit 04763e6. Plan and measurements: docs\plan-171-port.md. Release notes: docs\release-notes-v5.05.md.
+
+What 5.05 is: stock 1.7.1 (with its plugin SDK and USB audio, both 1010music's) plus the bento_enhanced features
+ported so far:
+  - live poly aftertouch out of External tracks, with a polyphony cap of 6; AT Rec / AT Out per track;
+  - trigger conditions (A:B, 1ST, PRE and inverses) and per-step retriggers with ramps;
+  - pad defaults and per-step locks, Strike Vel, hold-to-inspect, the step page encoders;
+  - the Wavetable track engine of BE4.21-4.46:
+    - Analog (VA) oscillators on Wavetable tracks: Type, Shape, Sync, Glide, Sub FM, FM 1>2, FM Atk / FM Dec;
+    - FM on Wavetable oscillators too (Sub FM / FM 1>2 / FM envelope with a WAV loaded);
+    - FM Env 1 / FM Env 2 as Mod Matrix sources, Sub FM / FM 1>2 as Mod Matrix destinations (and piano-roll lanes);
+    - pane titles OSC1 / OSC2, the Shape dial on an Analog pane, the CPU figure in the page title.
+Not in 5.05 (all in v4.47 on stock 1.6.8): the hold shortcuts, Note Mod, aftertouch curves and live AT Out on Bento's
+own instruments (External tracks only), literal MIDI note 0 out of External tracks. Not on either line: the drum
+synth, the per-track compressor / clipper (it becomes a plugin), External INST rows / Mod Matrix.
+
+What changed from 5.04 (the build before it): only the synth memory reservation. The drum-synth space and the
+never-used Track FX space (Track FX are plugins now) are gone, so the reservation in the external SDRAM pool shrinks
+from 48 KB to 20 KB (16 KB Region + 4 KB synth area). The 28 KB go back to stock's pool (plugins). Sound, controls
+and CPU are the same as 5.04 (identical renders and per-block instruction counts in the emulator).
+The one number to look for: in step 11, the M7MEM line's "ext left" should read about 2,253,056 B (28,672 B more
+than on 5.04), and the ANALOG line should still say the synth area was taken (SYNTH_TAKE FULL).
+
+The emulator runs no plugins: step 9 is the first time synth and plugins run together on a Bento.
+
+Recovery: 03_RESTORE_STOCK holds stock 1.7.1. The bootloader is never touched.
+Projects: stock 1.7.1 opens a 5.05 project as plain Wavetable oscillators (it drops the Analog settings; tested in the
+emulator). 1.7.1 saves projects in a newer format than 1.6.8: do not count on stock 1.6.8 or v4.47 opening a project
+saved on 5.05. Keep copies of your 1.6.8 projects from before the update.
+
+Encoders on the Wavetable synth page (row 1 = OSC1, row 2 = OSC2):
+  1 Level, 2 Pitch, 3 Position (Wavetable) or Shape (Analog), 4 Type (Wavetable / Analog),
+  5 Glide (OSC1 Analog) or Sync 1>2 (OSC2 Analog), 6 Sub FM (OSC1) or FM 1>2 (OSC2), 7 FM Atk, 8 FM Dec.
+
+0. Back up the card's Projects folder first. Keep a COPY of one project made on 1.6.8 with BE4.4x that has Analog
+   oscillators (for step 7).
+
+1. Flash: copy 01_TEST_FIRMWARE/bento1.bin and bento2.bin to the card root, update as usual (long-press power, REC).
+   PASS: boots to the normal screen; the boot label shows BE5.05. FAIL: restarts in a loop -> unplug USB, hold power
+   until it switches off, then install 03_RESTORE_STOCK the same way.
+
+2. Make a test project: one Wavetable track (call the project SYNTH_TEST). Play a held note while you do 3-4.
+
+3. Analog oscillators.
+   a. OSC1 row: turn encoder 4 (Type) to Analog. PASS: the pane title reads OSC1, the pane shows a dial, you hear a
+      plain saw-like tone; encoder 3 now reads Shape.
+   b. Sweep Shape (encoder 3) from 0 to 127: sine -> triangle -> saw -> square -> narrow pulse, smoothly, no clicks.
+      The text under the encoder names the shape (Sine, Tri, Saw, Square, Pulse nn%).
+   c. Glide (encoder 5, OSC1): set it up and play two notes in turn: the pitch slides between them.
+   d. OSC2 row: Type Analog too. Sync 1>2 (encoder 5) On: tune OSC2 up with Pitch and hear the hard-sync sweep.
+   e. Sub FM (encoder 6 on OSC1) and FM 1>2 (encoder 6 on OSC2): turn them up: the tone gets brighter / metallic,
+      no crackle or dropouts.
+   f. FM Atk / FM Dec (encoders 7-8): with some Sub FM, set Atk short and Dec medium: each note starts bright and
+      the FM fades. Dec at max = holds.
+   g. Double-tap an Analog pane: no WAV browser opens. Double-tap a Wavetable pane: the browser opens as stock; an
+      empty Wavetable pane shows stock's "Double-tap to load Wavetable" hint.
+   PASS for 3: every control does something audible, titles read OSC1 / OSC2, nothing freezes.
+
+4. FM on Wavetable oscillators. Switch both back to Wavetable, load a WAV on each. Turn up Sub FM (OSC1) and
+   FM 1>2 (OSC2), and move Position while a note holds.
+   PASS: FM works on Wavetable oscillators too; moving Position is smooth (no zipper, no dropouts).
+
+5. Mod Matrix (Wavetable track):
+   a. Sources: after Env 2 the list has FM Env 1 and FM Env 2.
+   b. Destinations: the list has Sub FM and FM 1>2 (as OSC1: / OSC2: entries).
+   c. Route an LFO to Sub FM and FM Env 1 to Shape: you hear both move.
+   d. Piano roll of this track: add automation lanes for Sub FM and FM 1>2, draw a ramp, play: it follows.
+
+6. Save SYNTH_TEST, power off/on, load it.
+   PASS: every Analog setting from 3-5 is back (Type, Shape, Sync, Glide, Sub FM, FM 1>2, FM Atk / Dec, the matrix
+   routes, the lanes) and it sounds the same.
+
+7. Old projects: load the COPY of the 1.6.8 BE4.4x project with Analog oscillators.
+   PASS: it loads, the Analog oscillators are Analog with their settings, it sounds like it did on 1.6.8.
+
+8. Re-check the sequencer basics: on an External track, poly AT follows each held pad; a drum step with a 1:2
+   condition plays every other pass; a step with Retrig 3 plays 3 extra hits; Strike Vel still follows how hard you
+   hit.
+
+9. Synth + plugins (the important new one):
+   a. On the SYNTH_TEST Wavetable track, Analog on both oscillators with Sub FM and FM 1>2 up. Add 2-3 plugin inserts
+      on that same track (e.g. a reverb or a filter you use).
+   b. Play a held 4-note chord, then strike a big chord (as many notes as you can) several times.
+   c. Open the Plugins page: write down the CPU numbers shown for each plugin, and whether any plugin gets turned off
+      (greyed out / "disabled"). Also write down the CPU figure in the synth page's title.
+   d. Add one more insert on a second track and repeat b-c.
+   PASS: no plugin is turned off, no dropouts or crackle. If a plugin is turned off or audio breaks up, note exactly
+   which plugins and how many notes.
+   e. A plugin you used on stock 1.7.1 must still load on 5.05 (insert it once more on a third track).
+
+10. Save the project once more (the black box writes after each save).
+
+11. Put the card in SD mode and read, from the card root: BENTO_SAVES.log, BENTO_CRASHES.log, BENTO_DIAG.log (if
+    present), Projects/SYNTH_TEST/project.xml. Look at: the ANALOG line (keys=1, the synth area taken, avg / peak
+    load), FMSTATS (fm skipped should be 0), M7MEM "ext left" (memory left for plugins: about 2,253,056 B on 5.05),
+    m7 dropped, crash records.
+Also note anything odd: an encoder showing the wrong name or value, a wrong pane title, a WAV browser opening on an
+Analog pane, slow UI, a plugin that will not load, notes that sound twice or not at all.

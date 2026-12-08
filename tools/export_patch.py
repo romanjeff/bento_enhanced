@@ -4,7 +4,8 @@
     python tools/export_patch.py STOCK RELEASE [--version 4.46] [--out web/patches] [--min-copy 8]
     python tools/export_patch.py STOCK RELEASE --survey        (table of patch size against --min-copy)
 
-STOCK is the official 1.6.8 firmware (folder, bento1.bin / bento2.bin, or the download's .zip; as make_kit.py).
+STOCK is the official firmware of the release's base, its "base" in tools/release_hashes.json (stock 1.7.1 for 5.x,
+1.6.8 for v4.4x; folder, bento1.bin / bento2.bin, or the download's .zip; as make_kit.py).
 RELEASE is the release's bento1.bin as make_kit.py built it from the release's image_commit, or that kit's
 folder (bento_enhanced-v<ver>/). Its sha256 must be the published one in tools/release_hashes.json.
 
@@ -18,8 +19,12 @@ The patch is self-verified before it is written: applying it to stock must give 
 zero-stock-bytes check (check_policy) must find nothing. Only device-tested releases go to web/ by default
 (--allow-untested writes elsewhere only). --publish-untested puts a release that is not yet device_tested on the site
 as a TEST BUILD: it keeps device_tested false in the patch and index.json, is marked test_build in index.json, its
-kit is named ...-UNTESTED, and it is never the default (the default is the newest device-tested release).
+kit is named ...-UNTESTED, and it is never a default (each base's default is its newest device-tested release).
 Never writes or commits any firmware.
+
+index.json (INDEX_FORMAT_VERSION 2) lists every base of release_hashes.json's "bases" (current / legacy, its stock
+pair, its default or null) and the recommended base; each release entry names its base. Patches stay
+PATCH_FORMAT_VERSION 1 (a v4.47 patch keeps its exact bytes).
 """
 import argparse, base64, hashlib, json, sys
 from collections import Counter
@@ -30,7 +35,9 @@ REPO = TOOLS.parent
 HASHES = TOOLS / "release_hashes.json"
 WEB = REPO / "web"
 FORMAT = "bento_enhanced-webpatch"
-FORMAT_VERSION = 1
+PATCH_FORMAT_VERSION = 1   # a patch file (v<ver>.json): unchanged since the first release on the site
+INDEX_FORMAT_VERSION = 2   # index.json: 2 = several bases (bases[], recommended_base, a default per base)
+FORMAT_VERSION = PATCH_FORMAT_VERSION
 MIN_COPY = 8          # N: see docs/web-patcher.md, "The zero-stock-bytes rule"
 MERGE_GAP = 3         # unchanged bytes (< 4, below the reported short-run floor) bridged between two changed ranges
 SHORT_FLOOR = 4       # matching runs of SHORT_FLOOR..N-1 bytes are reported, not removed
@@ -40,6 +47,7 @@ NEAR_MAX_OCC = 64     # ... of grams occurring 1..this many times in a stock fil
 NEAR_WIN = 64         # in any window of this many bytes (or the whole sequence, if shorter, from 16 bytes),
 NEAR_BAND = 16        # matches against one stock region (diagonals within two adjacent bands of this width)
 NEAR_FRAC = 0.5       # must cover less than this fraction of the window
+CROSS_MAX = 16        # a run this long shared with ANOTHER base's stock (cross_base_runs) is refused, shorter reported
 
 
 def sha(b):
@@ -301,15 +309,49 @@ def check_near_copy(stock, patch, detail=False):
     return bad
 
 
-def check_policy(stock, patch, out=None):
+def check_policy(stock, patch, out=None, others=None):
     """Every zero-stock-bytes check as {rule: [violations]}; all lists empty when the patch is clean.
-    stock: {"bento1.bin": ..., "bento2.bin": ...}."""
-    return {
+    stock: {"bento1.bin": ..., "bento2.bin": ...}, the patch's own base. others: {base: that stock pair} for the
+    other bases the site serves: no 8-byte run of THEIR firmware may be in the payload either (it cannot become a
+    COPY, since a user of this base does not have that file; the site's claim covers every file it serves for)."""
+    pol = {
         "structure": check_structure(patch, {k: len(v) for k, v in stock.items()}),
         "no_stock_run": check_zero_stock(stock, patch),
         "no_relocated": check_relocated(stock["bento1.bin"], patch, out, stock.get("bento2.bin")),
         "no_near_copy": check_near_copy(stock, patch),
     }
+    if others is not None:
+        pol["no_other_base_run"] = [(b,) + r for b, st in sorted(others.items())
+                                    for r in cross_base_runs(st["bento1.bin"], patch) if r[1] >= CROSS_MAX]
+    return pol
+
+
+def cross_base_runs(other1, patch):
+    """Maximal runs [(where, length, hex)] of >= N bytes, in a WRITE span or the payload stream, that also occur in
+    ANOTHER base's stock bento1.bin (one the users of this patch do not have, so a run cannot be a COPY). Measured
+    (2026-12-08): v4.47 against stock 1.7.1, 15 runs of 8-10 bytes (Thumb idioms such as clz / lsrs / b, vcvt pairs,
+    pop / push; and words of our own log text: " inserts", " dropped"); 5.05 against stock 1.6.8, one 8-byte run.
+    The same chance matches as the three 8-byte runs every release shares with stock bento2.bin. They are reported;
+    a run of CROSS_MAX bytes or more is refused (docs/web-patcher.md, "Several bases")."""
+    hits = check_zero_stock({"bento1.bin": other1}, patch)
+    seqs = dict((w, d) for w, d in _seqs(patch))
+    offs = {}
+    for where, _, _, _ in hits:
+        w, i = where.rsplit("+", 1)
+        offs.setdefault(w, set()).add(int(i))
+    runs = []
+    for w, o in offs.items():
+        o = sorted(o)
+        start = prev = o[0]
+        for x in o[1:] + [None]:
+            if x is not None and x == prev + 1:
+                prev = x
+                continue
+            n = prev - start + patch["min_copy"]
+            runs.append((f"{w}+{start}", n, seqs[w][start:start + n].hex()))
+            if x is not None:
+                start = prev = x
+    return runs
 
 
 def short_runs(stock1, patch, lo=SHORT_FLOOR):
@@ -454,7 +496,7 @@ def build_patch(stock, out, version, n, label, extra):
 def _build_patch(stock, out, version, n, label, extra, forced):
     ops, payload, ranges = make_ops(stock["bento1.bin"], out, n, stock["bento2.bin"], forced)
     patch = {
-        "format": FORMAT, "format_version": FORMAT_VERSION,
+        "format": FORMAT, "format_version": PATCH_FORMAT_VERSION,
         "version": version, "label": label, "base": extra["base"],
         "stock_sha256": {k: sha(v) for k, v in stock.items()},
         "stock_size": {k: len(v) for k, v in stock.items()},
@@ -506,37 +548,49 @@ def vkey(v):
     return [int(x) if x.isdigit() else x for x in v.split(".")]
 
 
-def update_index(db, patch, path, untested_ok=False):
-    """(path/index.json, its new content with the patch added); main writes it. A device-tested release as before;
-    one with device_tested false only with untested_ok (--publish-untested), as a test build (test_build true),
-    never the default."""
-    idx_path = path / "index.json"
-    idx = json.loads(idx_path.read_text(encoding="utf-8")) if idx_path.is_file() else {}
-    base = db["base"]
+def known_hashes(db):
+    """{sha256: what it is} for the refusal messages: every stock file (bento2.bin is one file on every base, named
+    once with all its versions) and every release image (with the stock base to use instead)."""
     vers = {}
     for v, h in db["stock"].items():
         for name, s in h.items():
             vers.setdefault((s, name), []).append(v)
     known = {s: f"stock {' / '.join(v)} {name}" for (s, name), v in vers.items()}
     for v, r in db["releases"].items():
-        known[r["bento1.bin"]] = f"bento_enhanced v{v} bento1.bin (already modded: use your stock {base} file)"
+        known[r["bento1.bin"]] = f"bento_enhanced v{v} bento1.bin (already modded: use your stock {r['base']} file)"
+    return known
+
+
+def update_index(db, patch, path, untested_ok=False):
+    """(path/index.json, its new content with the patch added); main writes it. A device-tested release as before;
+    one with device_tested false only with untested_ok (--publish-untested), as a test build (test_build true),
+    never a default. Each base of db["bases"] gets its own default: its newest device-tested release, or null
+    (a base with only a test build); at least one base must have one."""
+    idx_path = path / "index.json"
+    idx = json.loads(idx_path.read_text(encoding="utf-8")) if idx_path.is_file() else {}
+    if idx and idx.get("format_version") != INDEX_FORMAT_VERSION:
+        idx = {"releases": [dict(r, base=r.get("base") or idx.get("base")) for r in idx.get("releases", [])]}
     tested = patch["device_tested"]
     if tested is not True and not (tested is False and untested_ok):
         sys.exit("ERROR: index.json lists device-tested releases only (--publish-untested: as a test build)")
+    if patch["base"] not in db["bases"]:
+        sys.exit(f"ERROR: stock {patch['base']} is not a base the site serves (tools/release_hashes.json \"bases\")")
     rels = {r["version"]: r for r in idx.get("releases", [])}
-    entry = {"version": patch["version"], "label": patch["label"],
-             "file": f"v{patch['version']}.json", "output_sha256": patch["output_sha256"],
-             "device_tested": tested}
+    entry = {"version": patch["version"], "label": patch["label"], "file": f"v{patch['version']}.json",
+             "base": patch["base"], "output_sha256": patch["output_sha256"], "device_tested": tested}
     if tested is not True:
         entry["test_build"] = True
     rels[patch["version"]] = entry
-    order = sorted(rels.values(), key=lambda r: vkey(r["version"]), reverse=True)
-    default = next((r["version"] for r in order if r["device_tested"] is True), None)
-    if default is None:
-        sys.exit("ERROR: index.json needs at least one device-tested release (the default); a test build is never it")
-    idx = {"format": FORMAT, "format_version": FORMAT_VERSION, "base": base,
-           "stock_sha256": dict(db["stock"][base]), "known_sha256": known,
-           "default": default, "releases": order}
+    keys = ("version", "label", "file", "base", "output_sha256", "device_tested", "test_build")
+    order = [{k: r[k] for k in keys if k in r} for r in sorted(rels.values(), key=lambda r: vkey(r["version"]), reverse=True)]
+    bases = []
+    for b, info in db["bases"].items():
+        default = next((r["version"] for r in order if r["base"] == b and r["device_tested"] is True), None)
+        bases.append({"base": b, "status": info["status"], "stock_sha256": dict(db["stock"][b]), "default": default})
+    if not any(b["default"] for b in bases):
+        sys.exit("ERROR: index.json needs at least one device-tested release (a default); a test build is never one")
+    idx = {"format": FORMAT, "format_version": INDEX_FORMAT_VERSION, "recommended_base": db["recommended_base"],
+           "bases": bases, "known_sha256": known_hashes(db), "releases": order}
     return idx_path, idx
 
 
@@ -550,6 +604,8 @@ def main():
     ap.add_argument("--out", default=str(WEB / "patches"), help="patch folder (default web/patches)")
     ap.add_argument("--min-copy", type=int, default=MIN_COPY, help=f"N, the zero-stock-bytes run length (default {MIN_COPY})")
     ap.add_argument("--checklist", help="DEVICE_CHECKLIST text (default docs/checklist-v<ver>.txt)")
+    ap.add_argument("--other-stock", action="append", default=[], metavar="STOCK",
+                    help="another base's stock (repeatable): also check that no 8-byte run of it is in the payload")
     ap.add_argument("--survey", action="store_true", help="print patch size against N (4..16) and exit")
     ap.add_argument("--allow-untested", action="store_true",
                     help="export a release not yet device_tested, to an --out outside web/ only (never published)")
@@ -566,11 +622,7 @@ def main():
                      "build: --publish-untested)")
 
     db = json.loads(HASHES.read_text(encoding="utf-8"))
-    base = db["base"]
     stock, where = read_stock(a.stock)
-    for k in stock:
-        if sha(stock[k]) != db["stock"][base][k]:
-            sys.exit(f"ERROR: {where}: {k} is not the official stock {base}")
     out, man = load_release(a.release)
     h = sha(out)
     version = a.version or (man or {}).get("version") or next(
@@ -583,6 +635,12 @@ def main():
     tested = rel.get("device_tested")
     if tested not in (True, False):
         sys.exit(f"ERROR: v{version}: device_tested in release_hashes.json must be true or false, not {tested!r}")
+    base = rel.get("base")
+    if base not in db["bases"]:
+        sys.exit(f"ERROR: v{version}'s base {base!r} is not one of the bases in tools/release_hashes.json")
+    for k in stock:
+        if sha(stock[k]) != db["stock"][base][k]:
+            sys.exit(f"ERROR: {where}: {k} is not the official stock {base} (v{version} is built on stock {base})")
     if tested is not True and not (a.allow_untested or a.publish_untested):
         sys.exit(f"ERROR: v{version} is not device_tested in release_hashes.json (--allow-untested to export it "
                  f"outside web/; --publish-untested to put it on the site as a test build)")
@@ -605,9 +663,17 @@ def main():
     # Self-verification: the patch reproduces the release, and publishes no stock run.
     if sha(apply_patch(stock["bento1.bin"], patch, stock["bento2.bin"])) != h:
         sys.exit("ERROR: applying the exported patch to stock does not reproduce the release (not written)")
-    for rule, bad in check_policy(stock, patch, out).items():
+    others = {}                                          # --other-stock: the other bases' stock, cross-checked
+    for o in a.other_stock:
+        st, w = read_stock(o)
+        ob = next((x for x in db["bases"] if db["stock"][x]["bento1.bin"] == sha(st["bento1.bin"])), None)
+        if ob is None or ob == base:
+            sys.exit(f"ERROR: --other-stock {w}: not the stock bento1.bin of another base the site serves")
+        others[ob] = st
+    for rule, bad in check_policy(stock, patch, out, others if a.other_stock else None).items():
         if bad:
             sys.exit(f"ERROR: zero-stock-bytes rule {rule}: {len(bad)} violation(s), e.g. {bad[:3]} (not written)")
+    cross = {ob: cross_base_runs(st["bento1.bin"], patch) for ob, st in others.items()}
     hist, covered = short_runs(stock["bento1.bin"], patch)
     stats["short_runs"] = {str(k): hist[k] for k in sorted(hist)}
     stats["short_run_bytes"] = covered
@@ -626,7 +692,8 @@ def main():
         idx.write_text(json.dumps(idx_new, indent=1) + "\n", encoding="utf-8", newline="\n")
     print(f"v{version}: {label}" + ("" if tested is True else
           f"  ** TEST BUILD: device_tested false, kit {patch['kit']['name']}" +
-          ("" if look else f", not the default (default v{idx_new['default']})") + " **"))
+          ("" if look else f", not a default (stock {patch['base']}'s default: " +
+           str(next(b["default"] for b in idx_new["bases"] if b["base"] == patch["base"])) + ")") + " **"))
     print(f"  output {patch['output_size']} bytes sha256 {h}: reproduced from stock by the patch (verified)")
     print(f"  N={a.min_copy}: {stats['write_ops']} WRITE ops / {stats['write_bytes']} bytes ours, "
           f"{stats['copy_ops']} COPY ops / {stats['copy_bytes']} bytes from stock bento1, "
@@ -636,6 +703,10 @@ def main():
           f"instructions shorter than {a.min_copy} bytes (from the sites the release overwrote)")
     print(f"  short runs ({SHORT_FLOOR}..{a.min_copy - 1} bytes) also in stock, by length: {stats['short_runs']} "
           f"({covered} payload bytes, {100 * covered / max(1, stats['write_bytes']):.1f}%)")
+    for ob, runs in cross.items():
+        ws = [r for r in runs if not r[0].startswith("payload")]
+        print(f"  runs also in stock {ob} bento1.bin (another base; chance matches, refused from {CROSS_MAX} bytes): "
+              f"{len(ws)} in WRITE spans, lengths {sorted(r[1] for r in ws)}")
     print(f"  wrote {f} ({f.stat().st_size} bytes) and {idx}")
 
 

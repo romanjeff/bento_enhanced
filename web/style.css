@@ -68,3 +68,6 @@ footer { color: var(--muted); font-size: .88rem; margin-top: 1.5rem; }
 label.check { display: flex; gap: .5rem; align-items: flex-start; color: var(--fg); margin: .5rem 0 .2rem; cursor: pointer; }
 label.check input { width: 1.2rem; height: 1.2rem; margin: .15rem 0 0; flex: none; }
 [hidden] { display: none !important; }
+.standard { margin: .6rem 0 0; }
+.legacy { margin: .8rem 0 0; padding: .6rem .8rem; border: 1px solid var(--line); border-radius: 8px; background: var(--drop); font-size: .92rem; }
+.legacy p { margin: .3rem 0; }

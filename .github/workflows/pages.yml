@@ -28,9 +28,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # Several stock bases (tools/release_hashes.json "bases": 1.7.1 current, 1.6.8 legacy): index.json lists each
+      # with its stock pair and its default; every release names its base, the same in release_hashes.json, index.json
+      # and its patch, and its patch's stock pair is that base's. A base's default, when it has one, is a device-tested
+      # release of THAT base (null: no tested release yet); at least one base has a default.
       # A release not yet device_tested is allowed only as a labelled test build: device_tested false in
       # release_hashes.json, index.json and its patch alike, test_build in index.json, kit name ...-UNTESTED,
-      # and never the default (which must be a device-tested release).
+      # and never a default.
       - name: Refuse to publish firmware, or an untested release that is not a labelled test build
         run: |
           python3 - <<'PY'
@@ -45,15 +49,20 @@ jobs:
           d = web / "patches"
           idx = json.loads((d / "index.json").read_text())
           db = json.loads(pathlib.Path("tools/release_hashes.json").read_text())
-          firmware = set(idx["known_sha256"]) | set(idx["stock_sha256"].values())
+          firmware = set(idx["known_sha256"])
+          for b in idx["bases"]: firmware |= set(b["stock_sha256"].values())
           for s in db["stock"].values(): firmware |= set(s.values())
           for r in db["releases"].values(): firmware.add(r["bento1.bin"])
           for p in files:
               if hashlib.sha256(p.read_bytes()).hexdigest() in firmware: sys.exit(f"{p} is a firmware file")
-          assert idx["format"] == "bento_enhanced-webpatch", "index format"
-          assert idx["stock_sha256"] == db["stock"][idx["base"]], "index stock hashes != tools/release_hashes.json"
-          tested = [r["version"] for r in idx["releases"] if db["releases"].get(r["version"], {}).get("device_tested") is True]
-          assert idx["default"] in tested, f"index default v{idx['default']} is not a device-tested release"
+          assert idx["format"] == "bento_enhanced-webpatch" and idx["format_version"] == 2, "index format"
+          bases = {b["base"]: b for b in idx["bases"]}
+          assert len(bases) == len(idx["bases"]), "a base listed twice"
+          assert set(bases) == set(db["bases"]), f"index bases {sorted(bases)} != tools/release_hashes.json {sorted(db['bases'])}"
+          assert idx["recommended_base"] == db["recommended_base"] and idx["recommended_base"] in bases, "recommended_base"
+          for b, e in bases.items():
+              assert e["stock_sha256"] == db["stock"][b], f"index stock {b} hashes != tools/release_hashes.json"
+              assert e["status"] == db["bases"][b]["status"], f"base {b}: status != tools/release_hashes.json"
           listed = set()
           for r in idx["releases"]:
               v = r["version"]
@@ -62,6 +71,8 @@ jobs:
               p = json.loads((d / r["file"]).read_text())
               rel = db["releases"].get(v)
               assert rel is not None, f"v{v} not in tools/release_hashes.json"
+              assert r["base"] == p["base"] == rel["base"] and r["base"] in bases, f"v{v}: base differs or is not listed"
+              assert p["stock_sha256"] == db["stock"][r["base"]], f"v{v}: patch stock pair is not stock {r['base']}'s"
               t = rel.get("device_tested")
               if t is True:
                   assert r.get("device_tested") is True and p.get("device_tested") is True, f"v{v}: not device_tested"
@@ -70,22 +81,33 @@ jobs:
                   assert r.get("device_tested") is False and p.get("device_tested") is False, \
                       f"v{v}: release_hashes.json, index.json and the patch disagree on device_tested"
                   assert r.get("test_build") is True, f"v{v}: untested but not marked test_build in index.json"
-                  assert idx["default"] != v, f"v{v}: an untested test build is the default"
+                  assert all(e["default"] != v for e in bases.values()), f"v{v}: an untested test build is a default"
                   assert p["kit"]["name"].endswith("-UNTESTED"), f"v{v}: test build kit name lacks -UNTESTED"
               else:
                   sys.exit(f"v{v}: device_tested in release_hashes.json is neither true nor false ({t!r})")
-              assert p["format"] == "bento_enhanced-webpatch" and p["version"] == r["version"], r
-              assert p["output_sha256"] == r["output_sha256"] == rel["bento1.bin"], f"v{r['version']}: sha != published"
+              assert p["format"] == "bento_enhanced-webpatch" and p["format_version"] == 1 and p["version"] == v, r
+              assert p["output_sha256"] == r["output_sha256"] == rel["bento1.bin"], f"v{v}: sha != published"
               assert p["min_copy"] >= 8, "zero-stock-bytes N below the documented policy"
               assert {op[0] for op in p["ops"]} <= {"W", "C", "D", "F"}, "unknown op"
+          # DEVICE-TESTED GATE: a default is a listed release of its own base, device-tested in all three places.
+          by_v = {r["version"]: r for r in idx["releases"]}
+          for b, e in bases.items():
+              v = e["default"]
+              if v is None: continue
+              r = by_v.get(v)
+              assert r is not None and r["base"] == b, f"stock {b}: default v{v} is not a listed release of that base"
+              assert db["releases"][v].get("device_tested") is True and r["device_tested"] is True, \
+                  f"stock {b}: default v{v} is not a device-tested release"
+          assert any(e["default"] for e in bases.values()), "no base has a device-tested default"
           # Every patch file deployed is one checked above: no stray (unlisted) patch, no .json outside web/patches.
           on_disk = sorted(str(p.relative_to(d)) for p in files if d in p.parents)
           want = sorted(["index.json"] + [r["file"] for r in idx["releases"]])
           assert on_disk == want, f"web/patches must hold exactly index.json and the patches it lists: {on_disk} != {want}"
           strays = [str(p) for p in files if p.suffix.lower() == ".json" and p.parent != d]
           assert not strays, f".json files outside web/patches: {strays}"
-          print("patches:", [r["version"] + ("" if r["device_tested"] is True else " (TEST BUILD)") for r in idx["releases"]],
-                "default:", idx["default"])
+          print("patches:", [r["version"] + " on " + r["base"] + ("" if r["device_tested"] is True else " (TEST BUILD)")
+                             for r in idx["releases"]],
+                "defaults:", {b: e["default"] for b, e in bases.items()}, "recommended:", idx["recommended_base"])
           PY
 
       - uses: actions/configure-pages@v5

@@ -114,7 +114,7 @@ def worker(a):
 
     t0 = time.perf_counter()
     code = 0
-    sys.argv = [str(path), str(Path(a.stock).parent)] if a.suite == WEB else [str(path), a.stock, a.out]
+    sys.argv = [str(path)] + web_stocks(a.stock) if a.suite == WEB else [str(path), a.stock, a.out]
     try:
         if a.ids is None:                 # whole suite, as __main__: exactly `python <suite> STOCK BUILD`
             unittest.runner.TextTestRunner.resultclass = Result
@@ -184,6 +184,13 @@ def selected_suites(man, only, web=False):
     if web:
         run.append(WEB)
     return run, skipped
+
+
+def web_stocks(stock):
+    """test_web_patch needs every base's stock (tools/release_hashes.json "bases"): the folders stock-<base> next to
+    the folder of the STOCK given (~/bento/stock-1.7.1 and ~/bento/stock-1.6.8)."""
+    bases = json.loads((REPO / "tools" / "release_hashes.json").read_text())["bases"]
+    return [str(Path(stock).parent.parent / f"stock-{b}") for b in bases]
 
 
 def load_times(path):
@@ -305,7 +312,7 @@ def main():
                     "(committed in GIT_RANGE plus uncommitted changes)")
     ap.add_argument("--committed-only", action="store_true",
                     help="with --changed: leave out uncommitted (staged, unstaged, untracked) changes")
-    ap.add_argument("--web", action="store_true", help="also run tools/test_web_patch.py (STOCK's folder)")
+    ap.add_argument("--web", action="store_true", help="also run tools/test_web_patch.py (with every base's stock-<base> folder next to STOCK's)")
     ap.add_argument("--results", help="results folder (default BUILD/test-results-<time>)")
     ap.add_argument("--times", default=str(TIMES), help="per-test time estimates (default tools/suite_times.json)")
     ap.add_argument("--save-times", metavar="FILE", help="write this run's times as estimates (e.g. tools/suite_times.json)")
@@ -356,9 +363,10 @@ def main():
                   "so test_drums / test_drum_ui are not run here).", flush=True)
         if sel["firmware"] is not None:
             only = set(sel["firmware"]) if only is None else only & set(sel["firmware"])
-        web_base = json.loads((Path(__file__).resolve().parent / "release_hashes.json").read_text())["base"]
-        if sel["web"] and not a.web and man.get("base_label") != f"stock-{web_base}":   # P0: the patcher is one base's
-            print(f"NOTE: the web patcher is stock-{web_base}'s; test_web_patch is not run on {man.get('base_label')}.", flush=True)
+        web_bases = json.loads((Path(__file__).resolve().parent / "release_hashes.json").read_text())["bases"]
+        if sel["web"] and not a.web and man.get("base_label") not in {f"stock-{b}" for b in web_bases}:
+            print(f"NOTE: the web patcher serves stock {', '.join(web_bases)}; test_web_patch is not run on "
+                  f"{man.get('base_label')}.", flush=True)
         else:
             a.web = a.web or sel["web"]
         if sel["firmware"] == [] and not a.web:

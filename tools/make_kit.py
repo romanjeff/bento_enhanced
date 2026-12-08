@@ -8,8 +8,10 @@ STOCK is the official firmware you downloaded from 1010music, in any of these fo
     e.g. the extracted download);
   - the path of bento1.bin or bento2.bin in that folder (the other one is taken from beside it);
   - the downloaded .zip itself (bento1.bin and bento2.bin anywhere in it, once each).
-Both files are checked against the known SHA-256 of the stock release this version is built on
-(tools/release_hashes.json); anything else is refused before building.
+Both files are checked against the known SHA-256 of the stock releases this project builds on
+(tools/release_hashes.json "bases": stock 1.7.1, the current line, gives 5.x; stock 1.6.8, the legacy line, gives
+v4.47). The base is the one your bento1.bin belongs to (bento2.bin is the same file on both). Anything else is
+refused before building.
 
 OUT_DIR gets the kit, OUT_DIR/bento_enhanced-v<version>/ (-custom added for a --set build without BE_TAG):
   01_TEST_FIRMWARE/   bento1.bin (this build) + bento2.bin (stock, unchanged)
@@ -113,6 +115,35 @@ def read_stock(path):
     return {n: (p / n).read_bytes() for n in NAMES}, str(p)
 
 
+def supported_text(db):
+    """What to download, the recommended base first (tools/release_hashes.json "bases")."""
+    rec = db["recommended_base"]
+    others = [b for b in db["bases"] if b != rec]
+    return (f"bento_enhanced builds on the official Bento {rec} firmware (the current line, recommended)"
+            + "".join(f", or on {b} ({db['bases'][b]['status']} line)" for b in others)
+            + ": download that exact version from 1010music and give its folder (or zip), unmodified.")
+
+
+def stock_base(db, stock):
+    """(base, its stock hashes, []) when bento1.bin is a supported base's and bento2.bin is that base's too;
+    otherwise (base or None, hashes or None, [what is wrong]). The base comes from bento1.bin alone."""
+    h1, h2 = sha(stock["bento1.bin"]), sha(stock["bento2.bin"])
+    base = next((b for b in db["bases"] if db["stock"][b]["bento1.bin"] == h1), None)
+    if base is None:
+        other = [v for v, h in db["stock"].items() if h.get("bento1.bin") == h1]
+        rel = [v for v, r in db["releases"].items() if r["bento1.bin"] == h1]
+        if other:
+            why = f"bento1.bin is stock {other[0]}, which bento_enhanced does not build on"
+        elif rel:
+            why = (f"bento1.bin is bento_enhanced v{rel[0]} (already modded): give your stock "
+                   f"{db['releases'][rel[0]]['base']} file")
+        else:
+            why = "bento1.bin is not the official file of a supported stock version"
+        return None, None, [why]
+    want = db["stock"][base]
+    return base, want, ([] if h2 == want["bento2.bin"] else [f"bento2.bin is not the official stock {base} file"])
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("stock", help="the stock firmware: folder, bento1.bin / bento2.bin, or the download's .zip")
@@ -132,8 +163,6 @@ def main():
     if sys.version_info < (3, 12):
         print(f"warning: Python {sys.version.split()[0]}; this is tested with Python 3.12", file=sys.stderr)
     db = json.loads(HASHES.read_text(encoding="utf-8"))
-    base = db["base"]
-    want = db["stock"][base]
 
     custom = {}
     for s in a.set:
@@ -142,25 +171,24 @@ def main():
             fail(f"--set {s}: expected one of {', '.join(KNOBS)} as KNOB=value")
         custom[k] = v
     out = Path(a.out).expanduser().resolve()
+
+    # 1. The stock firmware: both files must be the exact official release of one supported base. Its bento1.bin
+    # says which base (bento2.bin is the same file on every base).
+    stock, where = read_stock(a.stock)
+    base, want, bad = stock_base(db, stock)
+    print(f"stock firmware: {where}")
+    for n in NAMES:
+        got = sha(stock[n])
+        ok = base is not None and got == want[n]
+        print(f"  {n}  sha256 {got}  " + (f"OK (stock {base})" if ok else "NOT a supported stock file"))
+    if bad:
+        fail("; ".join(bad) + ".\n" + supported_text(db))
+    print(f"  base: stock {base} ({db['bases'][base]['status']} line)")
+
     # An existing kit is refused now, not after a minute of building (when its name is predictable).
     pv = planned_version(base) if not {"BE_TAG", "BE_WT_MIP"} & set(custom) else None
     if pv and (out / kit_name(pv, custom)).exists() and not a.force:
         fail(f"{out / kit_name(pv, custom)} already exists: move it away, or pass --force to replace it.")
-
-    # 1. The stock firmware: both files must be the exact official release this version patches.
-    stock, where = read_stock(a.stock)
-    print(f"stock firmware: {where}")
-    bad = []
-    for n in NAMES:
-        got = sha(stock[n])
-        ok = got == want[n]
-        print(f"  {n}  sha256 {got}  {'OK (stock ' + base + ')' if ok else 'NOT stock ' + base}")
-        if not ok:
-            other = [v for v, h in db["stock"].items() if h.get(n) == got]
-            bad.append(f"{n} is stock {other[0]}, not {base}" if other else f"{n} is not the official {base} file")
-    if bad:
-        fail("; ".join(bad) + f".\nThis version builds only on the official Bento {base} firmware: download that "
-             "exact version from 1010music and give its folder (or zip), unmodified.")
 
     # 2. Build (mods/m1/build.py), with only the knobs given here.
     env = {k: v for k, v in os.environ.items() if not k.startswith("BE_")}
@@ -189,6 +217,9 @@ def main():
     # 3. Compare with the published reference. A MISMATCH packages no kit, so there is nothing to flash.
     got = man["sha256"]
     ref = db["releases"].get(version)
+    if ref is not None and ref.get("base") != base:
+        fail(f"v{version} is published for stock {ref.get('base')}, but this build is on stock {base}: "
+             "tools/release_hashes.json and mods/m1/build.py disagree. Nothing was packaged.")
     verdict = None if custom or ref is None else got == ref["bento1.bin"]
     if verdict is False:
         print(f"\nbuilt {man['label']}")

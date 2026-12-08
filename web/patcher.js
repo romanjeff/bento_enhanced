@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // bento_enhanced web patcher: applies a release's patch (web/patches/v<ver>.json) to the user's own stock
-// Bento 1.6.8 bento1.bin, verifies the result, and packs a flashing kit as a zip. Everything runs in this page:
+// Bento bento1.bin (stock 1.7.1 for the current 5.x line, 1.6.8 for the legacy v4.47 line; the user's bento1.bin
+// says which), verifies the result, and packs a flashing kit as a zip. Everything runs in this page:
 // no file is uploaded anywhere. Plain JS, no build step, no dependencies. The same file runs under node for the
 // tests (tools/test_web_patch.py): the logic is in BEP, the page wiring at the bottom runs only in a browser.
 // Format and policy: docs/web-patcher.md (the Python reference is tools/export_patch.py apply_patch).
@@ -8,7 +9,9 @@
   "use strict";
 
   const FORMAT = "bento_enhanced-webpatch";
-  const FORMAT_VERSION = 1;
+  const PATCH_FORMAT_VERSION = 1;   // a patch file: unchanged since the first release on the site
+  const INDEX_FORMAT_VERSION = 2;   // index.json: several bases, a default per base
+  const FORMAT_VERSION = PATCH_FORMAT_VERSION;
   const BEP = {};
 
   // ------------------------------------------------------------------ bytes, hashes
@@ -56,7 +59,7 @@
   // D [dst, src, len]: from stock bento2.bin. F [dst, len, byte]: a constant run. Any op out of bounds rejects
   // the whole patch.
   function applyPatch(stock1, patch, payload, stock2) {
-    if (patch.format !== FORMAT || patch.format_version !== FORMAT_VERSION)
+    if (patch.format !== FORMAT || patch.format_version !== PATCH_FORMAT_VERSION)
       throw new Error("unknown patch format (this page is older or newer than the patch)");
     const size = patch.output_size;
     if (!Number.isInteger(size) || size <= 0 || size > 64 * 1024 * 1024) throw new Error("bad output_size");
@@ -123,8 +126,30 @@
 
   // ------------------------------------------------------------------ the kit
 
-  function readme(patch, imageSha) {
+  // The base's paragraph in the README: opts.baseStatus is its status in index.json ("current" / "legacy").
+  function baseNote(patch, status, recommended) {
+    if (status === "legacy") return [
+      "PREVIOUS LINE",
+      "  v" + patch.version + " on stock " + patch.base + " is the previous bento_enhanced line. The standard build is the 5.x",
+      "  line on stock " + (recommended || "1.7.1") + ": update your Bento to stock " + (recommended || "1.7.1") +
+        " from 1010music (the official way), then make",
+      "  that kit on the same page. 5.x leaves out a few things this line has (see the release notes).",
+      "",
+    ];
+    if (status === "current") return [
+      "PROJECTS",
+      "  Stock " + patch.base + " saves projects in a newer format than stock 1.6.8. Don't count on stock 1.6.8 or",
+      "  bento_enhanced v4.47 opening a project saved here: keep copies of your older projects from before the update.",
+      "  To go back to v4.47: get stock 1.6.8 from 1010music, make the v4.47 kit on the same page from it, and",
+      "  install that kit's 01_TEST_FIRMWARE the same way (if anything looks wrong, install stock 1.6.8 first).",
+      "",
+    ];
+    return [];
+  }
+
+  function readme(patch, imageSha, opts) {
     const v = patch.version, base = patch.base, kit = kitName(patch), test = isTestBuild(patch);
+    const note = baseNote(patch, opts && opts.baseStatus, opts && opts.recommendedBase);
     const warn = !test ? [] : [
       "**********************************************************************************************",
       "  TEST BUILD: NOT YET TESTED ON HARDWARE.",
@@ -173,6 +198,7 @@
       "  Projects that use the mod's features are not supported on stock firmware. They usually open, but they",
       "  may not play correctly. Keep a backup of any project you care about from before you used the mod.",
       "",
+    ]).concat(note, [
       "More: https://github.com/romanjeff/bento_enhanced (BUILDING.md builds the same kit from source).",
       "",
     ]).join("\n");
@@ -196,13 +222,13 @@
 
   // The kit's files, laid out as tools/make_kit.py lays them out (manifest.json is left out: the build's
   // manifest lists stock bytes at the patch sites, so it is never published; the README is added).
-  async function kitFiles(patch, image, imageSha, stock1, stock2) {
+  async function kitFiles(patch, image, imageSha, stock1, stock2, opts) {
     const files = [
       { path: "01_TEST_FIRMWARE/bento1.bin", data: image },
       { path: "01_TEST_FIRMWARE/bento2.bin", data: stock2 },
       { path: "03_RESTORE_STOCK/bento1.bin", data: stock1 },
       { path: "03_RESTORE_STOCK/bento2.bin", data: stock2 },
-      { path: "README.txt", data: utf8(readme(patch, imageSha)) },
+      { path: "README.txt", data: utf8(readme(patch, imageSha, opts)) },
     ];
     if (patch.kit.checklist) files.push({ path: "DEVICE_CHECKLIST.txt", data: utf8(checklistText(patch)) });
     files.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));   // make_kit's order ("./" + path)
@@ -248,13 +274,14 @@
   }
 
   // Stock pair + patch in; verified image, kit files and the kit zip out.
-  // opts.allowUntested === true: the user opted in to a test build (refused without it).
+  // opts.allowUntested === true: the user opted in to a test build (refused without it). opts.baseStatus /
+  // opts.recommendedBase: the base's status and the site's recommended base, for the README.
   async function buildKit(stock1, stock2, patch, date, opts) {
     const want2 = patch.stock_sha256["bento2.bin"];
     const got2 = await sha256(stock2);
     if (got2 !== want2) throw new Error("bento2.bin is not the official stock " + patch.base + " file (sha256 " + got2 + ")");
     const { image, sha256: imageSha } = await patchImage(stock1, patch, stock2, opts);
-    const files = await kitFiles(patch, image, imageSha, stock1, stock2);
+    const files = await kitFiles(patch, image, imageSha, stock1, stock2, opts);
     const name = kitName(patch);
     const zip = makeZip(files.map((f) => ({ name: name + "/" + f.path, data: f.data })), date);
     return { image, imageSha, files, zip, zipName: name + "-kit.zip" };
@@ -308,35 +335,61 @@
     return found;
   }
 
-  // What a file is, by its sha256 (names don't matter): {role: "bento1.bin" | "bento2.bin" | null, sha, note}.
-  // For a refused file the note says what it is, when the hash is known, and what to do.
+  // The base entry of index.json for a stock version, or null.
+  const baseEntry = (index, base) => (index.bases || []).find((b) => b.base === base) || null;
+  // "1.7.1 (recommended) or 1.6.8": the bases the site serves, the recommended one first.
+  function basesText(index) {
+    const rec = index.recommended_base;
+    const others = (index.bases || []).map((b) => b.base).filter((b) => b !== rec);
+    return [rec + " (recommended)"].concat(others.map((b) => b + " (legacy " + (newestVersion(index, b) || "") + ")")).join(" or ");
+  }
+  function newestVersion(index, base) {
+    const b = baseEntry(index, base), sp = splitReleases(index, base);
+    return b && b.default ? "v" + b.default : sp.testBuilds[0] ? "v" + sp.testBuilds[0].version : null;
+  }
+
+  // What a file is, by its sha256 (names don't matter): {role: "bento1.bin" | "bento2.bin" | null, base, sha, note}.
+  // bento1.bin decides the base (stock 1.7.1 or 1.6.8); bento2.bin is one file on every base (base null: it fits
+  // any of them). For a refused file the note says what it is, when the hash is known, and what to do.
   async function identify(bytes, index) {
     const sha = await sha256(bytes);
-    for (const role of ["bento1.bin", "bento2.bin"])
-      if (index.stock_sha256[role] === sha) return { role, sha, note: "stock " + index.base + " " + role };
-    const known = index.known_sha256[sha], base = index.base;
+    for (const b of index.bases)
+      if (b.stock_sha256["bento1.bin"] === sha) return { role: "bento1.bin", base: b.base, sha, note: "stock " + b.base + " bento1.bin" };
+    const two = index.bases.filter((b) => b.stock_sha256["bento2.bin"] === sha).map((b) => b.base);
+    if (two.length) return { role: "bento2.bin", base: null, sha, note: "stock " + two.join(" / ") + " bento2.bin" };
+    const known = index.known_sha256[sha], rec = index.recommended_base;
     let note;
     if (known && /already modded/.test(known)) note = known;
-    else if (known) note = known + ": this page needs firmware " + base + " exactly. Download " + base + " from 1010music";
-    else note = "not an official " + base + " Bento file. This page needs firmware " + base + " exactly, unmodified " +
-      "(newer versions are refused until a release supports them)";
-    return { role: null, sha, note };
+    else if (known) note = known + ": this page needs stock " + basesText(index) + ". Download " + rec +
+      " from 1010music";
+    else note = "not an official Bento file this page supports. It needs the unmodified stock " + basesText(index) +
+      " firmware from 1010music (other versions are refused until a release supports them)";
+    return { role: null, base: null, sha, note };
   }
 
-  // The index's releases, split: tested (offered as before, the default among them) and test builds (device_tested
-  // exactly false and test_build true; never the default). Anything else is not offered at all.
-  function splitReleases(index) {
-    const tested = index.releases.filter((r) => r.device_tested === true);
-    const testBuilds = index.releases.filter((r) => r.device_tested === false && r.test_build === true);
-    const def = tested.some((r) => r.version === index.default) ? index.default : (tested[0] ? tested[0].version : null);
-    return { tested, testBuilds, default: def };
+  // One base's releases (default: the recommended base), split: tested (offered as before, the base's default
+  // among them) and test builds (device_tested exactly false and test_build true; never a default). Anything else
+  // is not offered at all. default is null when the base has no tested release: nothing is preselected then.
+  function splitReleases(index, base) {
+    const b = base || index.recommended_base, entry = baseEntry(index, b);
+    const mine = entry ? index.releases.filter((r) => r.base === b) : [];
+    const tested = mine.filter((r) => r.device_tested === true);
+    const testBuilds = mine.filter((r) => r.device_tested === false && r.test_build === true);
+    const want = entry && entry.default;
+    const def = tested.some((r) => r.version === want) ? want : (tested[0] ? tested[0].version : null);
+    return { base: b, status: entry ? entry.status : null, tested, testBuilds, default: def };
   }
 
-  // A fetched patch must be the one its index entry names: version, image hash and device_tested alike.
-  const patchMatchesRelease = (rel, p) =>
-    p.version === rel.version && p.output_sha256 === rel.output_sha256 && p.device_tested === rel.device_tested;
+  const sameStock = (a, b) => !!a && !!b && a["bento1.bin"] === b["bento1.bin"] && a["bento2.bin"] === b["bento2.bin"];
 
-  Object.assign(BEP, { FORMAT, FORMAT_VERSION, hex, sha256, b64decode, crc32, applyPatch, patchImage, readme,
+  // A fetched patch must be the one its index entry names: version, base, image hash and device_tested alike,
+  // and (given the index) its stock pair must be its base's.
+  const patchMatchesRelease = (rel, p, index) =>
+    p.version === rel.version && p.base === rel.base && p.output_sha256 === rel.output_sha256 &&
+    p.device_tested === rel.device_tested &&
+    (!index || (!!baseEntry(index, rel.base) && sameStock(p.stock_sha256, baseEntry(index, rel.base).stock_sha256)));
+
+  Object.assign(BEP, { FORMAT, FORMAT_VERSION, PATCH_FORMAT_VERSION, INDEX_FORMAT_VERSION, baseEntry, hex, sha256, b64decode, crc32, applyPatch, patchImage, readme,
     checklistText, kitFiles, makeZip, buildKit, filesFromZip, identify, isTestBuild, kitName, splitReleases, patchMatchesRelease });
 
   if (typeof module === "object" && module.exports) module.exports = BEP;
@@ -346,7 +399,9 @@
   if (typeof document === "undefined") return;
 
   const $ = (id) => document.getElementById(id);
-  const state = { index: null, patches: {}, stock: {}, result: null, urls: [], busy: false, ready: false };
+  // state.base: the stock version the user's bento1.bin is (null until one is in); the release list shows that
+  // base's releases only (before a bento1.bin: the recommended base's, disabled).
+  const state = { index: null, patches: {}, stock: {}, base: null, result: null, urls: [], busy: false, ready: false };
   const MAX_BIN = 4 * 1024 * 1024, MAX_ZIP = 64 * 1024 * 1024;   // a stock file is ~1.5 MB, the download ~2 MB
 
   function setStatus(el, text, kind) {
@@ -356,28 +411,30 @@
 
   function fmtSize(n) { return n >= 1048576 ? (n / 1048576).toFixed(2) + " MB" : (n / 1024).toFixed(1) + " KB"; }
 
-  async function loadPatches() {
-    const st = $("load-status");
-    if (!root.isSecureContext || !root.crypto || !root.crypto.subtle) {
-      setStatus(st, "This page must be opened over https (or http://localhost): only there can the browser check " +
-        "files (SHA-256). Nothing can be made here.", "bad");
-      return;
-    }
-    try {
-      const r = await fetch("patches/index.json", { cache: "no-cache" });
-      if (!r.ok) throw new Error("HTTP " + r.status);
-      state.index = await r.json();
-      if (state.index.format !== FORMAT || state.index.format_version !== FORMAT_VERSION) throw new Error("unknown index format");
-    } catch (e) {
-      setStatus(st, "Could not load the release list (" + e.message + "). If you opened this file from disk, serve " +
-        "the folder instead: python3 -m http.server, in web/, then open http://localhost:8000/.", "bad");
-      return;
-    }
+  // The headline: the recommended base's build, tested or a test build, from the index (so marking a release
+  // device-tested never needs an HTML change).
+  function headline() {
+    const idx = state.index, rec = idx.recommended_base, sp = splitReleases(idx, rec);
+    const tb = sp.testBuilds[0];
+    const cur = sp.default ? "BE" + sp.default : tb ? "BE" + tb.version : "none yet";
+    const newer = tb && (!sp.default || vnum(tb.version) > vnum(sp.default)) ? tb : null;
+    for (const el of document.querySelectorAll(".rec-base")) el.textContent = rec;
+    for (const el of document.querySelectorAll(".rec-version")) el.textContent = newer ? "BE" + newer.version : cur;
+    $("rec-status").textContent = newer
+      ? "(a TEST BUILD, not yet tested on hardware" + (sp.default ? "; BE" + sp.default + " is the tested one)" : ")")
+      : sp.default ? "(tested on hardware)" : "";
+    $("rec-status").className = newer ? "bad" : "ok";
+    const legacy = idx.bases.filter((b) => b.base !== rec);
+    $("legacy-list").textContent = legacy.map((b) => (b.default ? "BE" + b.default : "nothing tested") + " on stock " + b.base).join(", ");
+  }
+  const vnum = (v) => v.split(".").map(Number).reduce((a, x) => a * 1000 + x, 0);
+
+  // Fill the release list for one base. A base without a tested release gets a placeholder first: a test build
+  // is never preselected.
+  function fillReleases(base) {
     const sel = $("release");
     sel.textContent = "";
-    const split = splitReleases(state.index);
-    const offered = split.tested.concat(split.testBuilds);
-    // Tested releases first, as before; test builds in their own group, labelled as such, never the default.
+    const split = splitReleases(state.index, base);
     const group = (label, rels, text) => {
       if (!rels.length) return;
       const g = document.createElement("optgroup");
@@ -390,23 +447,59 @@
       }
       sel.appendChild(g);
     };
+    if (!split.default) {
+      const o = document.createElement("option");
+      o.value = "";
+      o.textContent = split.testBuilds.length ? "Choose a release..." : "No release for stock " + split.base;
+      sel.appendChild(o);
+    }
     const latest = split.testBuilds.length ? " (latest tested)" : " (latest)";
-    group("Tested on hardware", split.tested, (rel) => "v" + rel.version + (rel === split.tested[0] ? latest : ""));
-    group("Test builds: NOT yet tested on hardware", split.testBuilds,
+    group("Stock " + split.base + ": tested on hardware", split.tested,
+      (rel) => "BE" + rel.version + (rel === split.tested[0] ? latest : ""));
+    group("Stock " + split.base + ": test builds, NOT yet tested on hardware", split.testBuilds,
       (rel) => "BE" + rel.version + " - TEST BUILD, not yet tested on hardware");
-    if (split.default) sel.value = split.default;
-    const tb = $("test-builds");
-    tb.hidden = !split.testBuilds.length;
+    sel.value = split.default || "";
+    $("test-builds").hidden = !split.testBuilds.length;
     $("test-builds-list").textContent = split.testBuilds.map((r) => "BE" + r.version).join(", ");
-    $("base-version").textContent = state.index.base;
-    // Fetch every patch now, so the page keeps working offline once loaded.
+    $("list-base").textContent = split.base;
+    $("legacy-note").hidden = split.status !== "legacy";
+    $("test-ok").checked = false;
+  }
+
+  async function loadPatches() {
+    const st = $("load-status");
+    if (!root.isSecureContext || !root.crypto || !root.crypto.subtle) {
+      setStatus(st, "This page must be opened over https (or http://localhost): only there can the browser check " +
+        "files (SHA-256). Nothing can be made here.", "bad");
+      return;
+    }
+    try {
+      const r = await fetch("patches/index.json", { cache: "no-cache" });
+      if (!r.ok) throw new Error("HTTP " + r.status);
+      state.index = await r.json();
+      if (state.index.format !== FORMAT || state.index.format_version !== INDEX_FORMAT_VERSION || !Array.isArray(state.index.bases))
+        throw new Error("unknown release list format: reload the page (your browser may be showing an older copy of it)");
+    } catch (e) {
+      state.index = null;
+      setStatus(st, "Could not load the release list (" + e.message + "). If you opened this file from disk, serve " +
+        "the folder instead: python3 -m http.server, in web/, then open http://localhost:8000/.", "bad");
+      return;
+    }
+    headline();
+    fillReleases(null);
+    // Fetch every offered patch of every base now, so the page keeps working offline once loaded.
+    const offered = [];
+    for (const b of state.index.bases) {
+      const sp = splitReleases(state.index, b.base);
+      offered.push(...sp.tested, ...sp.testBuilds);
+    }
     let ok = 0;
     await Promise.all(offered.map(async (rel) => {
       try {
         const r = await fetch("patches/" + rel.file, { cache: "no-cache" });
         if (!r.ok) throw new Error("HTTP " + r.status);
         const p = await r.json();
-        if (!patchMatchesRelease(rel, p)) throw new Error("patch does not match the list");
+        if (!patchMatchesRelease(rel, p, state.index)) throw new Error("patch does not match the list");
         state.patches[rel.version] = p;
         ok++;
       } catch (e) {
@@ -419,6 +512,15 @@
     ok && ok === offered.length ? "ok" : "bad");
     state.ready = true;
     update();
+  }
+
+  // A bento1.bin of another base than the one in use: the release list, the opt-in and any result start over.
+  function setBase(base) {
+    if (state.base === base) return;
+    state.base = base;
+    clearResult();
+    setStatus($("make-status"), "", "");
+    fillReleases(base);
   }
 
   async function addFiles(fileList) {
@@ -450,6 +552,7 @@
           const row = document.createElement("div");
           if (id.role) {
             state.stock[id.role] = b;
+            if (id.role === "bento1.bin") setBase(id.base);
             row.className = "ok";
             row.textContent = label + ": " + id.note + " (OK)";
           } else {
@@ -469,18 +572,20 @@
   function update() {
     const have1 = !!state.stock["bento1.bin"], have2 = !!state.stock["bento2.bin"];
     $("have-1").className = have1 ? "ok" : "";
-    $("have-1").textContent = have1 ? "bento1.bin: stock, OK" : "bento1.bin: not yet";
+    $("have-1").textContent = have1 ? "bento1.bin: stock " + state.base + ", OK" : "bento1.bin: not yet";
     $("have-2").className = have2 ? "ok" : "";
     $("have-2").textContent = have2 ? "bento2.bin: stock, OK" : "bento2.bin: not yet";
-    const v = $("release").value, p = state.patches[v];
+    const v = $("release").value, p = v ? state.patches[v] : null;
+    const usable = !!p && have1 && p.base === state.base;
     const test = !!p && isTestBuild(p);
     $("test-warn").hidden = !test;
     if (test) $("test-warn-version").textContent = "BE" + p.version;
     $("test-ok").disabled = state.busy;
     $("make").textContent = test ? "Make the TEST BUILD kit" : "Make the kit";
-    $("make").disabled = state.busy || !(have1 && have2 && p) || (test && !$("test-ok").checked);
-    $("release").disabled = state.busy;
+    $("make").disabled = state.busy || !(have1 && have2 && usable) || (test && !$("test-ok").checked);
+    $("release").disabled = state.busy || !have1;
     $("reset").disabled = state.busy;
+    $("pick-first").hidden = have1;
   }
 
   function clearResult() {
@@ -502,13 +607,15 @@
     clearResult();
     const st = $("make-status");
     const version = $("release").value, patch = state.patches[version];
+    if (!patch) return;
     const test = isTestBuild(patch), optIn = test && $("test-ok").checked === true;
+    const entry = baseEntry(state.index, patch.base);
     state.busy = true;                                 // the release and the files can't change mid-build
     update();
     setStatus(st, "Patching and checking...", "");
     try {
       const k = await buildKit(state.stock["bento1.bin"], state.stock["bento2.bin"], patch, undefined,
-        { allowUntested: optIn });
+        { allowUntested: optIn, baseStatus: entry && entry.status, recommendedBase: state.index.recommended_base });
       if ($("release").value !== version) return;      // (defensive: the select is disabled while building)
       link("dl-zip", k.zip, k.zipName);
       $("dl-zip-name").textContent = k.zipName + " (" + fmtSize(k.zip.length) + ")";
@@ -552,10 +659,11 @@
     $("reset").addEventListener("click", () => {
       if (state.busy) return;
       state.stock = {};
-      $("test-ok").checked = false;
+      state.base = null;
       $("files").textContent = "";
       clearResult();
       setStatus($("make-status"), "", "");
+      if (state.index) fillReleases(null);
       update();
     });
     loadPatches();
