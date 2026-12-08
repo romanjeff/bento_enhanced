@@ -1,8 +1,10 @@
 # bento_enhanced v5.05 (stock 1.7.1): the standard build
 
 <!-- release-status -->
-**Status: tested on hardware:** it passed its device checklist (`docs/checklist-v5.05.txt`) on the author's Bento,
-2026-12-08. The web patcher offers 5.05 as the default for stock 1.7.1.
+**Status: tested on hardware:** 5.05 has been in use on the author's Bento since 2026-12-08 and plays well. 5.04,
+identical apart from the synth's smaller memory reservation, passed a 4-hour session with the Analog synth, poly AT and
+conditions. A heavy Analog patch together with several plugins on one track has not been stress-tested yet. The web
+patcher offers 5.05 as the default for stock 1.7.1.
 <!-- /release-status -->
 
 5.05 is bento_enhanced on **stock Bento 1.7.1**, 1010music's current firmware. It is now the standard
