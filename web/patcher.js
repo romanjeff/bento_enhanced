@@ -485,8 +485,15 @@
         "the folder instead: python3 -m http.server, in web/, then open http://localhost:8000/.", "bad");
       return;
     }
-    headline();
-    fillReleases(null);
+    try {
+      headline();
+      fillReleases(null);
+    } catch (e) {
+      // An older cached index.html (without this page's elements) next to this patcher.js: nothing can be made.
+      state.index = null;
+      setStatus(st, "This page is out of date in your browser's cache: reload it (" + e.message + ").", "bad");
+      return;
+    }
     // Fetch every offered patch of every base now, so the page keeps working offline once loaded.
     const offered = [];
     for (const b of state.index.bases) {

@@ -15,7 +15,7 @@ Build it yourself with [`BUILDING.md`](BUILDING.md), or patch in the browser; de
 ## Done on stock 1.7.1 (5.x)
 
 - **Port to stock 1.7.1** (5.00-5.05, December 2026): live poly aftertouch out of External tracks with the polyphony
-  cap, trigger conditions and retriggers (they reach plugins too), the step page (pad defaults, locks, Strike Vel,
+  cap, trigger conditions and retriggers (they reach plugins too; retrig note-offs to plugins are still to add), the step page (pad defaults, locks, Strike Vel,
   hold-to-inspect), the Analog / Wavetable / FM synth engine, the black box (statistics only on 1.7.1). 5.03 and 5.04
   were tested on hardware.
 - **Still on v4.47 only** (to port, or to replace): hold shortcuts, Note Mod, aftertouch curves and live AT Out on

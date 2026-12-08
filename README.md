@@ -18,7 +18,7 @@ Update your Bento to stock 1.7.1 from 1010music (the official way), then patch i
 
 What 5.x is, what it leaves out compared with v4.47, projects and how to go back: [release notes v5.05](docs/release-notes-v5.05.md).
 
-**Previous line: v4.47 on stock 1.6.8** (tested on hardware) stays available from the same page and tools, for as long as 1010music offers the 1.6.8 download. Choose it if you rely on what 5.x does not have yet: hold shortcuts, Note Mod, aftertouch curves on Bento's own instruments, MIDI note 0 out of External tracks. [Release notes v4.47](https://github.com/romanjeff/bento_enhanced/blob/v4.47/docs/release-notes-v4.47.md). (Up to [v3.40](https://github.com/romanjeff/bento_enhanced/releases/tag/v3.40), the mods were built on stock 1.6.1.)
+**Previous line: v4.47 on stock 1.6.8** (tested on hardware) stays available from the same page and tools, for as long as 1010music offers the 1.6.8 download. Choose it if you rely on what 5.x does not have yet: hold shortcuts, Note Mod, aftertouch curves and AT Out on Bento's own instruments, MIDI note 0 out of External tracks. [Release notes v4.47](https://github.com/romanjeff/bento_enhanced/blob/v4.47/docs/release-notes-v4.47.md). (Up to [v3.40](https://github.com/romanjeff/bento_enhanced/releases/tag/v3.40), the mods were built on stock 1.6.1.)
 
 ### Highlights (5.05)
 
@@ -30,7 +30,7 @@ What 5.x is, what it leaves out compared with v4.47, projects and how to go back
   - the FM amounts as **Mod Matrix destinations** (OSC1 Sub FM, OSC2 FM 1>2, OSC2 Sub FM), so pressure, LFOs, envelopes or velocity can drive them, plus **piano-roll automation lanes** on them;
   - **FM Env 1 / FM Env 2** as Mod Matrix sources.
 - **Aftertouch on External tracks**: live poly aftertouch with a polyphony cap of 6, and per-note pressure recorded in the piano roll and played back. **AT Rec** and **AT Out** (Off / Poly / Channel) are set per track and saved with the project.
-- **Sequencer extras**: trigger conditions (`A:B`, `1ST`, `PRE` and their inverses), per-step retriggers with velocity ramps, pad defaults with per-step locks, strike velocity, and hold-to-inspect steps. Conditioned and retriggered notes reach plugins too.
+- **Sequencer extras**: trigger conditions (`A:B`, `1ST`, `PRE` and their inverses), per-step retriggers with velocity ramps, pad defaults with per-step locks, strike velocity, and hold-to-inspect steps. Conditioned and retriggered notes reach plugins too (retriggered hits send plugins no note-off: see the release notes' Known limits).
 - An on-card **black box** for crash records, and a clean start on every boot.
 
 **Coming next:** the BE Strip plugin (per-track compressor and clipper), more plugins, and the v4.47 features 5.x does not have yet.

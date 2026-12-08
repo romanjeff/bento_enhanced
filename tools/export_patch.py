@@ -312,8 +312,10 @@ def check_near_copy(stock, patch, detail=False):
 def check_policy(stock, patch, out=None, others=None):
     """Every zero-stock-bytes check as {rule: [violations]}; all lists empty when the patch is clean.
     stock: {"bento1.bin": ..., "bento2.bin": ...}, the patch's own base. others: {base: that stock pair} for the
-    other bases the site serves: no 8-byte run of THEIR firmware may be in the payload either (it cannot become a
-    COPY, since a user of this base does not have that file; the site's claim covers every file it serves for)."""
+    other bases the site serves: a run of THEIR bento1.bin in the payload cannot become a COPY (a user of this base
+    does not have that file), so it stays in the payload. Runs of CROSS_MAX bytes or more are refused
+    (no_other_base_run); shorter ones are chance matches, reported by cross_base_runs and disclosed on the page and in
+    docs/web-patcher.md ("Several bases")."""
     pol = {
         "structure": check_structure(patch, {k: len(v) for k, v in stock.items()}),
         "no_stock_run": check_zero_stock(stock, patch),
@@ -331,8 +333,9 @@ def cross_base_runs(other1, patch):
     ANOTHER base's stock bento1.bin (one the users of this patch do not have, so a run cannot be a COPY). Measured
     (2026-12-08): v4.47 against stock 1.7.1, 15 runs of 8-10 bytes (Thumb idioms such as clz / lsrs / b, vcvt pairs,
     pop / push; and words of our own log text: " inserts", " dropped"); 5.05 against stock 1.6.8, one 8-byte run.
-    The same chance matches as the three 8-byte runs every release shares with stock bento2.bin. They are reported;
-    a run of CROSS_MAX bytes or more is refused (docs/web-patcher.md, "Several bases")."""
+    Unlike the bento2.bin matches (D ops, copied from the user's own file, never published), these ARE in the
+    published payload: the zero-stock claim holds per base, and across bases only for runs of CROSS_MAX bytes or
+    more, which are refused (docs/web-patcher.md, "Several bases")."""
     hits = check_zero_stock({"bento1.bin": other1}, patch)
     seqs = dict((w, d) for w, d in _seqs(patch))
     offs = {}

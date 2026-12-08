@@ -4,9 +4,11 @@
 from the user's own stock firmware, with nothing to install. It is meant for GitHub Pages
 (`.github/workflows/pages.yml`, inert until enabled, deployed by hand: see Deploying).
 
-The site contains none of 1010music's firmware: no run of 8 or more bytes from either stock file, and no
-near-copy of a stock region, only short sequences any two pieces of ARM code share (the rule and its
-checks are below). Per release it holds a **patch**: the bytes this project authored plus instructions to
+The site contains none of 1010music's firmware: no patch holds a run of 8 or more bytes from either stock file
+of the base it is made from (`bento1.bin`, `bento2.bin`), or a near-copy of a stock region, only short sequences any
+two pieces of ARM code share (the rule and its checks are below). Across bases the rule is looser, and the page says
+so: a patch shares a few chance runs of 8 to 10 bytes with the **other** base's `bento1.bin`, and none of 16 bytes or
+more (Several bases). Per release it holds a **patch**: the bytes this project authored plus instructions to
 copy everything else out of the user's own stock files. The result is checked against the release's
 published SHA-256 before anything can be downloaded, so the page can only hand out the image whose hash
 the patch names. That it is the image `make_kit.py` builds and the author tested is held by the steps
@@ -27,7 +29,9 @@ stock 1.6.8** stays as the previous line. `tools/release_hashes.json` says which
   result over.
 - **A default per base.** `index.json` (`format_version` 2) has `bases[]`: each base's status, stock pair and
   `default`, its newest device-tested release, or `null` while it has only a test build (then nothing is
-  preselected: the list starts on "Choose a release..."). At least one base must have a default.
+  preselected: the list starts on "Choose a release..."). The **recommended** base must have a default before the
+  site can be deployed (the deploy guard refuses otherwise): the page tells every visitor to update to that stock
+  version, and must never do that for a test build. A legacy base may have `null`.
 - **The page leads with the recommended base**: step 0 is "update your Bento to stock 1.7.1 from 1010music", and the
   headline ("The standard build: BE5.05 on stock 1.7.1, tested on hardware" or "... a TEST BUILD") is filled from
   `index.json`, so marking a release device-tested never needs an HTML change. A stock 1.6.8 `bento1.bin` shows the
@@ -42,16 +46,23 @@ stock 1.6.8** stays as the previous line. `tools/release_hashes.json` says which
   and the patch's `stock_sha256` is that base's pair (the page, the deploy guard and the tests check it). A patch on
   the other base's stock is refused (its stock hash).
 - **Patches stay `format_version` 1**, so `v4.47.json` keeps its exact bytes (re-exported and compared byte for
-  byte). The index is `format_version` 2 because its shape changed: a page left in a browser cache that only knows
-  format 1 stops with "unknown release list format: reload the page", instead of offering 1.6.8 only and telling a
-  1.7.1 user "needs 1.6.8 exactly".
-- **Zero stock bytes across bases.** Each patch is built and checked against its own base's stock, as before. A
-  site that serves two bases also checks each payload against the **other** base's stock (`--other-stock`,
-  `no_other_base_run`): a run shared with it cannot be a COPY (the user does not have that file). Measured
-  (2026-12-08): v4.47 shares 15 runs of 8 to 10 bytes with stock 1.7.1's `bento1.bin` (Thumb idioms such as
-  `clz; lsrs; b`, `vcvt` pairs, `pop; push`, and words of our own log text: " inserts", " dropped"); 5.05 shares one
-  8-byte run with stock 1.6.8. These are the same chance matches as the three 8-byte idioms every release shares with
-  stock `bento2.bin`. They are reported; a shared run of 16 bytes or more (`CROSS_MAX`) is refused.
+  byte). The index is `format_version` 2 because its shape changed. Mixed copies after a deploy (a browser or
+  GitHub Pages cache holds each file about 10 minutes) all fail closed, nothing can be made: an old `patcher.js` with
+  the new index stops with "Could not load the release list (unknown index format)" (its advice to serve the folder
+  is wrong there: reloading fixes it); an old `index.html` with the new `patcher.js` stops with "This page is out of
+  date in your browser's cache: reload it". `index.html` loads `patcher.js?v=2` and `style.css?v=2`, so a new page
+  never pairs with an old script; bump the query when either file changes in a way the other depends on.
+- **Zero stock bytes across bases: a looser rule, disclosed.** Each patch is built and checked against its own
+  base's stock, as before (no run of 8 or more bytes). A site that serves two bases also checks each payload against
+  the **other** base's stock (`--other-stock`, `no_other_base_run`). A run shared with that file cannot be a COPY
+  (a user of this base does not have it), so it stays in the published payload. Measured (2026-12-08): v4.47 shares
+  15 runs of 8 to 10 bytes with stock 1.7.1's `bento1.bin` (Thumb idioms such as `clz; lsrs; b`, `vcvt` pairs,
+  `pop; push`, and words of our own log text: " inserts", " dropped"); 5.05 shares one 8-byte run with stock 1.6.8's.
+  They are reported by the exporter; a shared run of 16 bytes or more (`CROSS_MAX`) is refused. This differs from the
+  three 8-byte idioms every release shares with stock `bento2.bin`: those are D ops, copied from the user's own file,
+  and never published. v4.47's bytes cannot change (its patch predates the second base), so the page states the
+  cross-base rule as it is: no run of 8+ bytes from the stock file a release is made from, and a few chance matches
+  of 8 to 10 bytes, none of 16 or more, with the other version's file.
 
 ## Test builds (published before the hardware test)
 
@@ -85,9 +96,15 @@ BE4.46, in both steps (power off with USB unplugged; if it still loops, stock on
 install BE4.47. Edit or drop it by hand. (The site lists v4.47 only on 1.6.8; v4.46 is not listed.)
 
 v4.47 went this way: published as a test build, device-tested (2026-11-18), then re-exported without the flag. 5.05
-goes the same way: published as a test build of stock 1.7.1 (that base's default `null`), then, once Jeff's device boot
-passes, the commit "Mark 5.05 device-tested (Jeff's device boot)" sets `device_tested: true` in
-`release_hashes.json` and re-exports it without the flag: 1.7.1's default becomes 5.05.
+goes the same way, with one difference: 1.7.1 is the recommended base, so while 5.05 is its only release (default
+`null`) the tree is **not deployable** (the deploy guard refuses it), and it was never on the site in that state. Once
+5.05 passes its device checklist (`docs/checklist-v5.05.txt`) on the author's Bento, the commit "Mark 5.05
+device-tested (Jeff's device boot)" sets `device_tested: true` in `release_hashes.json` and re-exports it without the
+flag: 1.7.1's default becomes 5.05 and the tree is deployable. If the check fails, drop that commit and deploy
+nothing from this branch: a build known to fail is not a test build. To ship the rest without it, remove 5.05 from
+`index.json` and `release_hashes.json` "releases" (keep its hash in `known_sha256` for the "already modded"
+message), make 1.6.8 the recommended (current) base again and reword step 0 of `web/index.html` (its projects
+note is about 1.7.1), then run every check again.
 
 | file | what |
 |---|---|
@@ -191,7 +208,8 @@ them to the same output.
 
 ## The zero-stock-bytes rule
 
-The policy: **the published patch contains no stock content**, from either 1010music file. `export_patch.py`
+The policy: **the published patch contains no stock content** from either 1010music file of its base (across
+bases: Several bases). `export_patch.py`
 builds the patch so that it holds, and re-checks every rule before it writes anything (`check_policy`);
 `test_web_patch.py` checks the committed patches again, with mutants that each rule must catch:
 
@@ -364,9 +382,9 @@ repository alone: `web/` holds only `.html` / `.js` / `.css` / `.json` files, no
 SHA-256 is a firmware file's (stock, known or released); `index.json` is format 2, lists exactly
 `release_hashes.json`'s bases with their stock hashes and status, and its recommended base; every release's base is
 the same in all three files and its patch names that base's stock pair; each base's default is null or a listed,
-device-tested release of that base (the DEVICE-TESTED GATE), and at least one base has one; every release offered is `device_tested`
-in `release_hashes.json`, `index.json` and its patch, or a test build that all three agree is `false`, marked
-`test_build`, not the default, kit `...-UNTESTED`; its `output_sha256` is the published one; N >= 8; only
+device-tested release of that base (the DEVICE-TESTED GATE), and the recommended base has one; every release offered is `device_tested`
+in `release_hashes.json`, `index.json` and its patch (its kit name without `-UNTESTED`), or a test build that all
+three agree is `false`, marked `test_build`, not the default, kit `...-UNTESTED`; its `output_sha256` is the published one; N >= 8; only
 known op kinds; `web/patches` holds exactly `index.json` and the patches it lists, and no `.json` lies
 elsewhere in `web/`. `tools/test_web_patch.py` (e) runs this guard against broken copies.
 

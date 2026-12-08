@@ -12,7 +12,8 @@ make_kit's file for file. Without kits the committed patches are still checked a
 
   (inventory) web/ holds no firmware; each base's default (index.json bases[]) is its newest device-tested release
       or null, never a test build; every release names its base, the same in release_hashes.json, index.json and the
-      patch, and the patch's stock pair is that base's; at least one base has a default;
+      patch, and the patch's stock pair is that base's; at least one base has a default (the deploy guard also
+      requires the recommended base to have one: (e));
   (a) round trip: every committed patch applied to its base's stock gives its release's published sha256
       (and the make_kit image, with --kit); the exporter reproduces the committed patch (with --kit, a test build
       with --publish-untested) and the index; every offered release is device-tested in tools/release_hashes.json,
@@ -34,7 +35,11 @@ make_kit's file for file. Without kits the committed patches are still checked a
   (e) the deploy guard (the Python in .github/workflows/pages.yml, run as is): passes on this tree and refuses
       broken copies (a test build as a default, claimed tested anywhere, test_build or -UNTESTED missing, a stray
       or delisted patch file, a firmware file renamed .json, a release's base changed in any one of the three files,
-      a base missing or its stock hash changed, an unknown recommended base, a default of the wrong base, no default).
+      a base missing or its stock hash changed, an unknown recommended base, a default of the wrong base, no default,
+      the recommended base without a tested default, a tested release whose kit is still ...-UNTESTED). A tree whose
+      recommended base has no tested default (a test build of it waiting for its hardware test) must be refused as
+      "not deployable"; the other cases then run on a copy that recommends a base with a tested default, so each
+      still fails for its own reason.
 Exit 0 when everything run passed. Nothing is written outside a temporary folder.
 """
 import argparse, base64, copy, hashlib, io, json, os, shutil, subprocess, sys, tempfile, zipfile
@@ -145,6 +150,8 @@ def tested_cases(v, b, idx, ix, pt, db, stray, stock1, other, base_of, rel_of):
         f"tested v{v} as stock {other(b)}'s default (a release of another base)":
             ix(lambda i: base_of(i, other(b)).__setitem__("default", v)),
         "no base has a default": ix(lambda i: [x.__setitem__("default", None) for x in i["bases"]]),
+        "the recommended base has no default": ix(lambda i: base_of(i, i["recommended_base"]).__setitem__("default", None)),
+        f"tested v{v}'s kit name still ends -UNTESTED": pt(v, lambda o: o["kit"].__setitem__("name", o["kit"]["name"] + "-UNTESTED")),
         f"v{v}'s base changed in index.json only": ix(lambda i: rel_of(i, v).__setitem__("base", other(b))),
         f"v{v}'s base changed in its patch only": pt(v, lambda o: o.__setitem__("base", other(b))),
         f"v{v}'s base changed in release_hashes.json only": db(lambda h: h["releases"][v].__setitem__("base", other(b))),
@@ -537,16 +544,42 @@ def main():
     print("== (e) deploy guard (pages.yml)")
     gs = guard_script()
     any_s1 = next(iter(stocks.values()))["bento1.bin"]
-    for name, broken in guard_cases(idx, any_s1).items():
+    rec = idx["recommended_base"]
+    deployable = bool(next(b for b in idx["bases"] if b["base"] == rec)["default"])
+    gidx, recommend = idx, None
+    if not deployable:
+        # This tree: a test build of the recommended base, waiting for its hardware test. The guard must refuse it
+        # as a whole; the other cases run on a copy that recommends a base with a tested default.
+        alt = next((b["base"] for b in idx["bases"] if b["default"]), None)
+        check(alt is not None, "a base other than the recommended one has a tested default to run the guard cases on")
+        recommend = alt
+        gidx = copy.deepcopy(idx)
+        gidx["recommended_base"] = alt
+
+    def tree(td, broken, rec_to):
+        t = Path(td)
+        shutil.copytree(WEB, t / "web")
+        (t / "tools").mkdir()
+        shutil.copy(TOOLS / "release_hashes.json", t / "tools")
+        if rec_to:
+            for f in (t / "web/patches/index.json", t / "tools/release_hashes.json"):
+                o = json.loads(f.read_text(encoding="utf-8")); o["recommended_base"] = rec_to
+                f.write_text(json.dumps(o), encoding="utf-8")
+        if broken:
+            broken(t)
+        r = subprocess.run([sys.executable, "-"], input=gs, cwd=t, capture_output=True, text=True)
+        return r, ((r.stdout + r.stderr).strip().splitlines() or [""])[-1][:200]
+
+    if not deployable:
         with tempfile.TemporaryDirectory() as td:
-            t = Path(td)
-            shutil.copytree(WEB, t / "web")
-            (t / "tools").mkdir()
-            shutil.copy(TOOLS / "release_hashes.json", t / "tools")
-            if broken:
-                broken(t)
-            r = subprocess.run([sys.executable, "-"], input=gs, cwd=t, capture_output=True, text=True)
-            last = ((r.stdout + r.stderr).strip().splitlines() or [""])[-1][:200]
+            r, last = tree(td, None, None)
+            check(r.returncode != 0 and "not deployable" in last,
+                  f"guard refuses this tree as not deployable: stock {rec} (recommended) has no tested default ({last})")
+    for name, broken in guard_cases(gidx, any_s1).items():
+        if recommend and name == "this tree":
+            name = f"this tree, recommending stock {recommend} instead"
+        with tempfile.TemporaryDirectory() as td:
+            r, last = tree(td, broken, recommend)
             check((r.returncode == 0) if broken is None else (r.returncode != 0),
                   f"guard {'passes' if broken is None else 'refuses'}: {name} ({last})")
 

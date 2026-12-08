@@ -98,6 +98,9 @@ Encoders on the Wavetable synth page (row 1 = OSC1, row 2 = OSC2):
    PASS: no plugin is turned off, no dropouts or crackle. If a plugin is turned off or audio breaks up, note exactly
    which plugins and how many notes.
    e. A plugin you used on stock 1.7.1 must still load on 5.05 (insert it once more on a third track).
+   f. Known gap (retriggered hits send plugins no note-off): if you have a plugin that gates or envelopes on notes,
+      insert it on a drum track with a Retrig 3 step and play. Write down whether it hangs open. Effects that only
+      process audio are not affected.
 
 10. Save the project once more (the black box writes after each save).
 

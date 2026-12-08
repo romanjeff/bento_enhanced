@@ -15,7 +15,8 @@ Firmware images are never committed. Labels: M = measured, I = inferred.
   the libm check, fixed on main by 0808101).
 - **Flash ceiling 0x19FE98** (image end 0x081DFE98, bento-playground's proven size, same HW revision). Never write at or
   above 0x081E0000 or below 0x08040000.
-- **Drum Synth stays a native track.** Plugins target effects and melodic voices.
+- ~~**Drum Synth stays a native track.** Plugins target effects and melodic voices.~~ Superseded 2026-12-06: drums are
+  plugin-first too (a kit plugin; see ROADMAP).
 - **Licenses decided per plugin.**
 
 ## What 1.7.1 changes for us (M unless noted)
@@ -774,7 +775,8 @@ makes 5.05 on stock 1.7.1 the recommended build and keeps v4.47 on stock 1.6.8 a
 `bases`, make_kit picks the base from `bento1.bin`, the exporter takes each release's own base and checks the other
 base's stock too, index.json format 2 with a default per base, the page leads with "update to stock 1.7.1, then
 patch". Docs: `docs/release-notes-v5.05.md`, `docs/checklist-v5.05.txt`, `docs/web-patcher.md` "Several bases".
-5.05 is a labelled test build until the commit "Mark 5.05 device-tested (Jeff's device boot)".
+5.05 is a labelled test build until the commit "Mark 5.05 device-tested (Jeff's device boot)". In that state the
+branch is not deployable: the deploy guard requires the recommended base (1.7.1) to have a device-tested default.
 
 ## Plugins
 Prototypes (SDK work copy `bento_mods\plugin SDK\work\`, all pass `mpsdk test`/`build`, each independently reviewed;

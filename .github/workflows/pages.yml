@@ -31,7 +31,8 @@ jobs:
       # Several stock bases (tools/release_hashes.json "bases": 1.7.1 current, 1.6.8 legacy): index.json lists each
       # with its stock pair and its default; every release names its base, the same in release_hashes.json, index.json
       # and its patch, and its patch's stock pair is that base's. A base's default, when it has one, is a device-tested
-      # release of THAT base (null: no tested release yet); at least one base has a default.
+      # release of THAT base (null: no tested release yet); the recommended base must have one (the page tells
+      # users to update to it).
       # A release not yet device_tested is allowed only as a labelled test build: device_tested false in
       # release_hashes.json, index.json and its patch alike, test_build in index.json, kit name ...-UNTESTED,
       # and never a default.
@@ -77,6 +78,7 @@ jobs:
               if t is True:
                   assert r.get("device_tested") is True and p.get("device_tested") is True, f"v{v}: not device_tested"
                   assert "test_build" not in r, f"v{v}: device-tested but marked test_build"
+                  assert not p["kit"]["name"].endswith("-UNTESTED"), f"v{v}: device-tested but its kit is still -UNTESTED (re-export it)"
               elif t is False:
                   assert r.get("device_tested") is False and p.get("device_tested") is False, \
                       f"v{v}: release_hashes.json, index.json and the patch disagree on device_tested"
@@ -98,7 +100,9 @@ jobs:
               assert r is not None and r["base"] == b, f"stock {b}: default v{v} is not a listed release of that base"
               assert db["releases"][v].get("device_tested") is True and r["device_tested"] is True, \
                   f"stock {b}: default v{v} is not a device-tested release"
-          assert any(e["default"] for e in bases.values()), "no base has a device-tested default"
+          # The page leads with the recommended base (step 0: "update your Bento to stock <it>"): it must have a
+          # device-tested default, so the site never asks users to update their stock firmware for a test build.
+          assert bases[idx["recommended_base"]]["default"], f"recommended base {idx['recommended_base']} has no device-tested default: not deployable"
           # Every patch file deployed is one checked above: no stray (unlisted) patch, no .json outside web/patches.
           on_disk = sorted(str(p.relative_to(d)) for p in files if d in p.parents)
           want = sorted(["index.json"] + [r["file"] for r in idx["releases"]])

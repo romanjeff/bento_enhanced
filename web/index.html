@@ -7,8 +7,8 @@
 <meta name="referrer" content="no-referrer">
 <meta name="color-scheme" content="light dark">
 <title>bento_enhanced patcher</title>
-<link rel="stylesheet" href="style.css">
-<script src="patcher.js"></script>
+<link rel="stylesheet" href="style.css?v=2">
+<script src="patcher.js?v=2"></script>
 </head>
 <body>
 <main>
@@ -28,7 +28,9 @@
   Please don't ask 1010music support about it.</p>
   <p><strong>Keep the kit private.</strong> It contains 1010music's firmware: it is for your own Bento only.
   Never share, upload or post it. This site contains none of 1010music's firmware: no run of 8 or more bytes
-  from it, only short sequences any ARM code shares.</p>
+  from the stock file a release is made from, only short sequences any ARM code shares. Across the two firmware
+  versions the site serves, a release shares a few such chance matches (8 to 10 bytes so far: common code patterns and
+  words of our own text) with the other version's file, and none of 16 bytes or more.</p>
 </section>
 
 <section>
@@ -66,8 +68,8 @@
     <p><strong>This is the previous line, on stock 1.6.8.</strong> The standard build is
     <span class="rec-version">BE5.05</span> on stock <span class="rec-base">1.7.1</span>: update your Bento to stock
     <span class="rec-base">1.7.1</span> from 1010music, then come back with those files. The 5.x line leaves out a
-    few things this one has (hold shortcuts, Note Mod, aftertouch curves on Bento's own instruments, MIDI note 0 on
-    External tracks): see the release notes. This line works as before as long as 1010music offers the 1.6.8
+    few things this one has (hold shortcuts, Note Mod, aftertouch curves and AT Out on Bento's own instruments, MIDI
+    note 0 on External tracks): see the release notes. This line works as before as long as 1010music offers the 1.6.8
     download.</p>
     <p><strong>Use BE4.47, not BE4.46:</strong> BE4.46 can sometimes reset-loop before the boot screen.
     BE4.47 removes the cause found, and no loop has been seen on it. To recover a looping BE4.46: unplug USB, hold power

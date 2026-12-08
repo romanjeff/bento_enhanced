@@ -2,8 +2,9 @@
 
 <!-- release-status -->
 **Status: TEST BUILD.** Published before its device check: the 5.05 image has not been booted on hardware yet. 5.04,
-which differs from it only in one memory reservation (below), was tested on hardware. Until 5.05 passes, the web
-patcher offers it only behind the "not yet tested" opt-in.
+which differs from it only in one memory reservation (below), was tested on hardware. Until 5.05 passes, it is not
+on the web patcher (the site leads with stock 1.7.1 only once it has a build tested on hardware); to test it, build
+it yourself (`BUILDING.md`).
 <!-- /release-status -->
 
 5.05 is bento_enhanced on **stock Bento 1.7.1**, 1010music's current firmware. It is now the standard
@@ -43,7 +44,7 @@ If you rely on any of the five, stay on v4.47 (stock 1.6.8) for now.
 - **Live poly aftertouch** out of External tracks, with a polyphony cap of 6. **AT Rec** and **AT Out** (Off / Poly /
   Channel) per track on the Sequence view; aftertouch curves record and play back on External tracks.
 - **Trigger conditions** (`A:B`, `1ST`, `PRE` and their inverses) and **per-step retriggers** with velocity ramps,
-  MIDI retriggers included. Conditioned and retriggered notes reach plugins too.
+  MIDI retriggers included. Conditioned and retriggered notes reach plugins too (see Known limits for retriggers).
 - **Step editing:** pad defaults with per-step locks, **Strike Vel**, hold-to-inspect, and the step encoders on the
   drum and piano-roll pages.
 - **The Analog / Wavetable / FM synth engine** of BE4.21-4.46 on Wavetable tracks: the Analog oscillator type (Type,
@@ -62,6 +63,13 @@ controls are the same as 5.04 (identical renders and instruction counts in the e
   oscillators plus several plugin inserts can run out of time. Stock times each plugin, and a plugin that runs over
   its budget for several blocks in a row is turned off. The emulator runs no plugins, so this is measured on hardware
   only (checklist step 9).
+- **Retriggered hits send plugins no note-off.** Each retrigger hit reaches a track's plugin insert as a new note, but
+  no matching note-off follows. An effect that only listens to audio is not affected. A plugin that opens a gate or
+  starts an envelope on a note can stay open (hang) on a track that uses retriggers: avoid that combination for now,
+  or remove the retriggers from that track. (Checklist step 9f tries one.)
+- **The polyphony cap and plugins on External tracks.** When the cap of 6 steals a note on an External track, the
+  note-off it sends goes to the MIDI output only, so a plugin on that same External track may treat the stolen note
+  as still held (not traced; External tracks rarely carry plugins).
 - **USB audio** is stock's feature. We have not tested every USB setup with 5.05.
 
 ## Projects
