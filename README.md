@@ -6,28 +6,36 @@ Community firmware mods and reverse-engineering research for the [1010music Bent
 
 ## Status
 
-**Current release: [v4.47](https://github.com/romanjeff/bento_enhanced/releases/tag/v4.47)** (`BE4.47` on the boot screen), built on **stock Bento 1.6.8** and tested on hardware. It removes the cause of a reset loop at boot that BE4.46 could get into. **To build it for your own Bento, follow [`BUILDING.md`](BUILDING.md)**: one page, no programming needed, starting from your own download of the official 1.6.8 firmware. The build checks that your result is byte for byte the image tested on hardware.
+**Standard build: v5.05** (`BE5.05` on the boot screen), built on **stock Bento 1.7.1**, 1010music's current firmware.
+<!-- release-status -->
+It is a **test build** until its device check: 5.04, which differs from it only in one memory reservation, was
+tested on hardware.
+<!-- /release-status -->
+Update your Bento to stock 1.7.1 from 1010music (the official way), then patch it to 5.05:
 
-**Patch in your browser:** [romanjeff.github.io/bento_enhanced](https://romanjeff.github.io/bento_enhanced/). No install; your stock files never leave your computer. How it works: [`docs/web-patcher.md`](docs/web-patcher.md).
+- **Patch in your browser:** [romanjeff.github.io/bento_enhanced](https://romanjeff.github.io/bento_enhanced/). No install; your stock files never leave your computer. How it works: [`docs/web-patcher.md`](docs/web-patcher.md).
+- **Or build it yourself** with [`BUILDING.md`](BUILDING.md): one page, no programming needed, starting from your own download of the official firmware. The build checks that your result is byte for byte the published image.
 
-The `main` branch is where development happens; always build a release from its tag, as BUILDING.md shows. (Up to [v3.40](https://github.com/romanjeff/bento_enhanced/releases/tag/v3.40), the mods were built on stock 1.6.1.)
+What 5.x is, what it leaves out compared with v4.47, projects and how to go back: [release notes v5.05](docs/release-notes-v5.05.md).
 
-### Highlights
+**Previous line: v4.47 on stock 1.6.8** (tested on hardware) stays available from the same page and tools, for as long as 1010music offers the 1.6.8 download. Choose it if you rely on what 5.x does not have yet: hold shortcuts, Note Mod, aftertouch curves on Bento's own instruments, MIDI note 0 out of External tracks. [Release notes v4.47](https://github.com/romanjeff/bento_enhanced/blob/v4.47/docs/release-notes-v4.47.md). (Up to [v3.40](https://github.com/romanjeff/bento_enhanced/releases/tag/v3.40), the mods were built on stock 1.6.1.)
 
-- **Synth engine, feature complete in v4.46** (Analog / Wavetable / FM):
+### Highlights (5.05)
+
+- **Stock 1.7.1's plugin SDK and USB audio** (1010music's): audio effects as Live FX or one insert per track.
+- **Synth engine** (Analog / Wavetable / FM):
   - an **Analog** oscillator type next to stock's Wavetable;
   - **FM** on Analog and Wavetable oscillators: **Sub FM** (the sub oscillator modulates its oscillator) and **FM 1>2** (OSC1 modulates OSC2). It is linear, through-zero FM, so a patch keeps its timbre across the keyboard;
   - a per-oscillator **FM envelope** (FM Atk / FM Dec) on the FM amount;
   - the FM amounts as **Mod Matrix destinations** (OSC1 Sub FM, OSC2 FM 1>2, OSC2 Sub FM), so pressure, LFOs, envelopes or velocity can drive them, plus **piano-roll automation lanes** on them;
   - **FM Env 1 / FM Env 2** as Mod Matrix sources.
-- **Aftertouch sequencing**: record per-note pad pressure in the piano roll and play it back, on External tracks (MIDI poly aftertouch or channel pressure) and on Bento's own instruments. **AT Rec** and **AT Out** (Off / Poly / Channel) are set per track and saved with the project.
-- **Live poly aftertouch** out of External tracks, with a polyphony cap of 6.
-- **Sequencer extras**: trigger conditions (`A:B`, `1ST`, `PRE` and their inverses), per-step retriggers with velocity ramps, pad defaults with per-step locks, strike velocity, and hold-to-inspect steps.
-- **Hold shortcuts** for tracks, clip launch and mixer, and an on-card **black box** for crash and stall records. Since v4.47 every boot starts clean: nothing of the mod's is carried over from an earlier run.
+- **Aftertouch on External tracks**: live poly aftertouch with a polyphony cap of 6, and per-note pressure recorded in the piano roll and played back. **AT Rec** and **AT Out** (Off / Poly / Channel) are set per track and saved with the project.
+- **Sequencer extras**: trigger conditions (`A:B`, `1ST`, `PRE` and their inverses), per-step retriggers with velocity ramps, pad defaults with per-step locks, strike velocity, and hold-to-inspect steps. Conditioned and retriggered notes reach plugins too.
+- An on-card **black box** for crash records, and a clean start on every boot.
 
-**Coming next:** a per-track compressor and clipper in the mixer, then a Drum Synth track with its own synthesized drum engines.
+**Coming next:** the BE Strip plugin (per-track compressor and clipper), more plugins, and the v4.47 features 5.x does not have yet.
 
-**Projects that use the mods' features are not supported on stock firmware:** they usually open there, but may not play correctly. The mod never touches the bootloader, so going back to stock is the normal firmware install. Release notes, features, usage and internals: [release notes](https://github.com/romanjeff/bento_enhanced/blob/v4.47/docs/release-notes-v4.47.md), [`mods/m1/`](https://github.com/romanjeff/bento_enhanced/tree/v4.47/mods/m1). Some features are ports of [bento-community-lab](https://github.com/t4kbsv99sn-source/bento-community-lab)'s work, credited where they appear.
+**Projects that use the mods' features are not supported on stock firmware:** they usually open there, but may not play correctly. Stock 1.7.1 saves projects in a newer format than 1.6.8: keep copies of your projects from before the update. The mod never touches the bootloader, so going back to stock is the normal firmware install. Features, usage and internals: [`mods/m1/`](mods/m1/). Some features are ports of [bento-community-lab](https://github.com/t4kbsv99sn-source/bento-community-lab)'s work, credited where they appear.
 
 ## Why this exists
 

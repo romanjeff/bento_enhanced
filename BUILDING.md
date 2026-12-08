@@ -23,8 +23,17 @@ touches the Bento's bootloader, which is what keeps the official way back to sto
 stock files in the page and checks the result against the same published hash. How it works:
 [docs/web-patcher.md](docs/web-patcher.md).
 
-You build a specific release, identified by its **tag** (for example `v4.47`). Each release says
-which stock firmware it needs. **v4.47 needs stock Bento firmware 1.6.8**, exactly that version.
+Each release needs one exact stock firmware version:
+
+- **v5.05, the standard build, needs stock Bento firmware 1.7.1.** Update your Bento to stock 1.7.1 the official way
+  first (1010music's downloads page has the files and the instructions), and back up your SD card before you do:
+  stock 1.7.1 saves projects in a newer format, and older firmware may not open them again.
+- **v4.47, the previous line, needs stock 1.6.8** (for as long as 1010music offers that download). Choose it only
+  if you rely on what 5.x does not have yet ([release notes v5.05](docs/release-notes-v5.05.md)).
+
+The same tools build both: `make_kit.py` recognises the version from your `bento1.bin`. This page shows the 5.05
+commands; for v4.47 use stock 1.6.8 and the `v4.47` tag (step 3), and every `5.05` / `1.7.1` below reads `4.47` /
+`1.6.8`.
 
 ## 1. Install the tools
 
@@ -55,9 +64,9 @@ Check: `python3.12 --version` prints `Python 3.12.x`, and `git --version` prints
 ## 2. Download the stock firmware from 1010music
 
 Go to 1010music's downloads page (<https://1010music.com/downloads>, Bento section) and download
-**firmware 1.6.8**. The firmware is two files, `bento1.bin` and `bento2.bin`. Keep them together
-in one folder (its name doesn't matter), or leave them in the zip they came in: make_kit takes
-either. The examples below use a zip called `bento-1.6.8.zip`; use your own file or folder name.
+**firmware 1.7.1** (the same files you updated the Bento with). The firmware is two files, `bento1.bin` and
+`bento2.bin`. Keep them together in one folder (its name doesn't matter), or leave them in the zip they came in:
+make_kit takes either. The examples below use a zip called `bento-1.7.1.zip`; use your own file or folder name.
 
 Note where it went. On Windows that is normally your Downloads folder, which Ubuntu sees as
 `/mnt/c/Users/<you>/Downloads/`, where **`<you>` is your Windows user name** (this page uses
@@ -75,10 +84,10 @@ This file is 1010music's, and this project never includes it: everyone downloads
 cd ~
 git clone https://github.com/romanjeff/bento_enhanced.git
 cd bento_enhanced
-git checkout v4.47
 ```
 
-`git checkout` prints a note about a "detached HEAD": that is normal. Keep the clone in your Linux
+5.05 has no release tag yet: build it from `main`, as cloned (the MATCH in step 6 is what proves the image is the
+published one). For v4.47, also run `git checkout v4.47`; it prints a note about a "detached HEAD": that is normal. Keep the clone in your Linux
 home folder (`~`), not under `/mnt/c/`: it is faster there.
 
 ## 4. Install the Python packages
@@ -107,41 +116,48 @@ On Windows, put the kit somewhere Windows can see. `C:\bento-kit` is easy to fin
 `/mnt/c/bento-kit`):
 
 ```
-python tools/make_kit.py "/mnt/c/Users/<you>/Downloads/bento-1.6.8.zip" "/mnt/c/bento-kit"
+python tools/make_kit.py "/mnt/c/Users/<you>/Downloads/bento-1.7.1.zip" "/mnt/c/bento-kit"
 ```
 
 Keep the quotes: they make paths with spaces (a user name like `John Smith`) work.
 
-`make_kit.py` first checks that both stock files are the genuine 1.6.8 (it refuses anything else and
-says why), then builds (under a minute on a recent computer), then packages the kit. It prints many
+`make_kit.py` first checks that both stock files are a genuine supported version (1.7.1, or 1.6.8 for v4.47; it
+refuses anything else and says why, and prints `base: stock 1.7.1 (current line)`), then builds (under a minute on a recent computer), then packages the kit. It prints many
 lines, and these are all normal:
 
 - addresses like `0x808ea34`;
-- `left out of the image (not ported to stock-1.6.8 yet): ['drums', 'mx']`, and a few stock sites
-  "left unpatched" (Stall snapshot, watchdog and so on): those features are not part of v4.47.
+- `left out of the image (...)` with a list of feature groups, and a few stock sites "left unpatched" (Stall
+  snapshot, watchdog and so on): those features are not part of this release (for 5.05 see its release notes).
 
 ## 6. Check the result
 
 The last lines look like this:
 
 ```
-kit: /mnt/c/bento-kit/bento_enhanced-v4.47
-built BE4.47 (bento_enhanced v4.47 on stock 1.6.8)
-  01_TEST_FIRMWARE/bento1.bin sha256 538cf2187c439bb0e9db7091314bb9660febd2ded6b39bda0ec1cf890ddaf294
-  reference      sha256 538cf2187c439bb0e9db7091314bb9660febd2ded6b39bda0ec1cf890ddaf294
-  MATCH: byte for byte the image the author tested on hardware.
+kit: /mnt/c/bento-kit/bento_enhanced-v5.05
+built BE5.05 (bento_enhanced v5.05 on stock 1.7.1)
+  01_TEST_FIRMWARE/bento1.bin sha256 9c75f51bfbca4315628403605e0a1255c1f94ef3f1dbfd11efdb13319ec8d694
+  reference      sha256 9c75f51bfbca4315628403605e0a1255c1f94ef3f1dbfd11efdb13319ec8d694
+  MATCH: byte for byte the published reference image (NOT yet tested on hardware: DEVICE_CHECKLIST.txt is that test).
 ```
 
-**MATCH** means your file is identical, bit for bit, to the one tested on a real Bento. On a
+<!-- release-status -->
+5.05 is a test build until its device check, so its MATCH line says "NOT yet tested on hardware". Once it passes,
+the line reads "MATCH: byte for byte the image the author tested on hardware." (as v4.47's does).
+<!-- /release-status -->
+(v4.47 prints `538cf2187c439bb0e9db7091314bb9660febd2ded6b39bda0ec1cf890ddaf294` and the same MATCH wording.)
+
+**MATCH** means your file is identical, bit for bit, to the published image (for a release tested on hardware: the
+image tested on a real Bento). On a
 **MISMATCH** no kit is made at all: see Troubleshooting.
 
 To open the folder in Windows Explorer, run `explorer.exe /mnt/c/bento-kit` (or browse to
-`C:\bento-kit`). The kit folder `bento_enhanced-v4.47` holds:
+`C:\bento-kit`). The kit folder `bento_enhanced-v5.05` holds:
 
 | | |
 |---|---|
 | `01_TEST_FIRMWARE/` | `bento1.bin` (the mod) and `bento2.bin` (stock, unchanged): what you install |
-| `03_RESTORE_STOCK/` | your stock 1.6.8 pair: the way back |
+| `03_RESTORE_STOCK/` | your stock 1.7.1 pair (1.6.8 for v4.47): the way back |
 | `DEVICE_CHECKLIST.txt` | what's new in this release and what to try on the device |
 | `manifest.json`, `SHA256SUMS.txt` | what the image contains; the hash of every file |
 
@@ -154,7 +170,7 @@ the end (`--force` because the kit from step 5 is already there; it is rebuilt t
 
 ```
 python -m pip install -r requirements-test.txt
-python tools/make_kit.py "/mnt/c/Users/<you>/Downloads/bento-1.6.8.zip" "/mnt/c/bento-kit" --test --force
+python tools/make_kit.py "/mnt/c/Users/<you>/Downloads/bento-1.7.1.zip" "/mnt/c/bento-kit" --test --force
 ```
 
 This takes 15 to 25 minutes. It ends with `tests: every suite run passed` and the MATCH lines again.
@@ -171,7 +187,7 @@ the firmware).
    Explorer, *Eject*) before you take it out.
 3. Put the card in the Bento. **Long-press power** to start the bootloader, then press **REC** to
    install. Don't switch the Bento off while it installs.
-4. The boot screen shows **BE4.47**. Then go through `DEVICE_CHECKLIST.txt` if you like.
+4. The boot screen shows **BE5.05** (BE4.47 for v4.47). Then go through `DEVICE_CHECKLIST.txt` if you like.
 
 ## 8. Going back to stock
 
@@ -182,6 +198,10 @@ but they may not play correctly: stock doesn't know the mod's features, so for e
 FM, plays Analog oscillators as plain Wavetable, and plays recorded aftertouch as plain notes. Keep
 a backup of any project you care about from before you used the mod. Projects that don't use the
 mod's features behave as they always did.
+
+**From 5.05 back to v4.47:** build the v4.47 kit from stock 1.6.8 (the `v4.47` tag) and install its
+`01_TEST_FIRMWARE` the same way (if anything looks wrong, install stock 1.6.8 from its `03_RESTORE_STOCK` first).
+Projects saved on 1.7.1 may not open on 1.6.8: use the copies from before the update.
 
 ## What you may not do
 
@@ -198,20 +218,22 @@ mod's features behave as they always did.
   (`wsl --install -d Ubuntu-24.04` on Windows).
 - **`python: command not found`, or `No module named keystone` / `ziglang`**: the venv isn't
   active. Run `source ~/be-venv/bin/activate` (prompt shows `(be-venv)`), and step 4 if you skipped it.
-- **`NOT stock 1.6.8`** / **`is stock 1.6.1, not 1.6.8`**: you gave a different firmware version or
-  a modified file. Download 1.6.8 again from 1010music. Don't use a kit's `01_TEST_FIRMWARE` files
+- **`NOT a supported stock file`** / **`is stock 1.6.1, which bento_enhanced does not build on`** / **`already
+  modded`**: you gave a different firmware version or a modified file. Download 1.7.1 (or 1.6.8 for v4.47) again
+  from 1010music. Don't use a kit's `01_TEST_FIRMWARE` files
   as the stock input.
 - **`no bento1.bin and bento2.bin here`** or **`does not exist`**: give the zip itself, or the
   folder that holds the two `.bin` files. Check the name with `ls /mnt/c/Users/<you>/Downloads/`
   (or `.../OneDrive/Downloads/`, step 2).
 - **`error: unrecognized arguments`**: a path has a space in it. Put each path in quotes, as in
-  step 5: `"/mnt/c/Users/John Smith/Downloads/bento-1.6.8.zip"`.
+  step 5: `"/mnt/c/Users/John Smith/Downloads/bento-1.7.1.zip"`.
 - **I can't find the kit in Windows**: run `explorer.exe /mnt/c/bento-kit` (or whatever output
   folder you gave). A `/mnt/c/Users/<you>/Desktop/...` folder may not be the Desktop Windows
   shows if OneDrive moved it; use `/mnt/c/bento-kit`.
 - **`already exists`**: you built this version into that folder before. Delete the old kit folder,
   pick another output folder, or add `--force` (it is refused before building, so nothing is lost).
-- **MISMATCH** (no kit is made): check you are on the tag (`git describe --tags` prints `v4.47`) with no changes
+- **MISMATCH** (no kit is made): check you are on `main` as cloned for 5.05, or on the tag for v4.47
+  (`git describe --tags` prints `v4.47`), with no changes
   (`git status` says *nothing to commit*), and that `python -m pip freeze` shows exactly the
   versions in `requirements.txt`. Also make sure no `BE_` setting was passed with `--set`. If it still
   doesn't match, tell the person who sent you this page. The `build-<time>` folder it leaves is
@@ -230,7 +252,8 @@ mod's features behave as they always did.
 ### Native Windows (without WSL)
 
 WSL (above) is the supported route on Windows. Building directly in Windows also works: it was
-checked once (Python 3.11.7, build only, no `--test`) and gave the same MATCH. If you want to try:
+checked once for v4.47 (Python 3.11.7, build only, no `--test`) and gave the same MATCH; a 5.05 build there has
+not been tried. If you want to try:
 
 1. Install Python 3.12 from <https://www.python.org/downloads/windows/> (tick *Add python.exe to
    PATH*) and Git from <https://git-scm.com/download/win>.
@@ -240,7 +263,7 @@ checked once (Python 3.11.7, build only, no `--test`) and gave the same MATCH. I
 ```
 py -3.12 -m venv $HOME\be-venv
 & $HOME\be-venv\Scripts\python.exe -m pip install -r requirements.txt
-& $HOME\be-venv\Scripts\python.exe tools\make_kit.py "$HOME\Downloads\bento-1.6.8.zip" C:\bento-kit
+& $HOME\be-venv\Scripts\python.exe tools\make_kit.py "$HOME\Downloads\bento-1.7.1.zip" C:\bento-kit
 ```
 
 The kit is the same as a WSL build's, file for file (its `SHA256SUMS.txt` included). The test

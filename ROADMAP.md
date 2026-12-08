@@ -1,14 +1,27 @@
 # Roadmap
 
-Status as of 2026-11-18, **release [v4.47](https://github.com/romanjeff/bento_enhanced/releases/tag/v4.47)**.
-**Target firmware: stock Bento 1.6.8** (since 2026-11-07; up to v3.40 the builds sat on stock 1.6.1).
+Status as of 2026-12-08. **Standard build: v5.05 on stock Bento 1.7.1** (1010music's current firmware, with its plugin
+SDK and USB audio); release notes: [`docs/release-notes-v5.05.md`](docs/release-notes-v5.05.md).
+<!-- release-status -->
+5.05 is a test build until its device check (5.04, one memory reservation apart, was tested on hardware).
+<!-- /release-status -->
+**Previous line: v4.47 on stock 1.6.8** (tested on hardware), still offered; up to v3.40 the builds sat on stock 1.6.1.
 Our builds patch your own copy of the official firmware; nothing here ever touches the bootloader.
 Several features are ports of
 [bento-community-lab](https://github.com/t4kbsv99sn-source/bento-community-lab)'s work.
-Build it yourself with [`BUILDING.md`](https://github.com/romanjeff/bento_enhanced/blob/v4.47/BUILDING.md); details of
-everything below are in [`mods/m1/`](https://github.com/romanjeff/bento_enhanced/tree/v4.47/mods/m1).
+Build it yourself with [`BUILDING.md`](BUILDING.md), or patch in the browser; details of everything below are in
+[`mods/m1/`](mods/m1/) and [`docs/plan-171-port.md`](docs/plan-171-port.md).
 
-## Done (on hardware)
+## Done on stock 1.7.1 (5.x)
+
+- **Port to stock 1.7.1** (5.00-5.05, December 2026): live poly aftertouch out of External tracks with the polyphony
+  cap, trigger conditions and retriggers (they reach plugins too), the step page (pad defaults, locks, Strike Vel,
+  hold-to-inspect), the Analog / Wavetable / FM synth engine, the black box (statistics only on 1.7.1). 5.03 and 5.04
+  were tested on hardware.
+- **Still on v4.47 only** (to port, or to replace): hold shortcuts, Note Mod, aftertouch curves and live AT Out on
+  Bento's own instruments, literal MIDI note 0 out of External tracks.
+
+## Done on stock 1.6.8 (v4.x, on hardware)
 
 - **Port to stock 1.6.8** (BE4.0x-4.1x, November 2026): every v3.x feature rebuilt on the new official firmware.
 - **Synth engine: feature complete in v4.46** (Analog / Wavetable / FM).
@@ -32,20 +45,21 @@ everything below are in [`mods/m1/`](https://github.com/romanjeff/bento_enhanced
 - **Build it yourself:** one command builds a kit from your own stock 1.6.8 and checks it is byte for byte the image
   tested on hardware.
 
-## Now: per-track compressor and clipper
+## Now: plugins
 
-A **compressor** and a **clipper** (with Drive) on each of the 8 tracks, in the mixer: a button in each strip's free
-spot between the reverb send and solo/mute, lit when active, opening that track's settings (fallback: a second item in
-the hamburger menu next to stock's Compressor). Our own lean DSP code, saved per track with the project. The clipper's
-code is shared with the drums' soft limiter. A read-only feasibility study comes first (hook point, CPU for 8 tracks,
-room left for the drums), then about 3-4 sprints.
+Per-track effects are plugins on 1.7.1, through 1010music's official SDK, shipped as files rather than firmware
+patches. First the **BE Strip** plugin: a **compressor** and a **clipper** (with Drive) as a track insert, our own
+lean DSP, replacing the native per-track compressor that was built for 1.6.8 and never released. Then a filtered
+wavefolder, FoldGate, a filtered sample-rate reducer and an LFO comb (prototypes exist), and a CV-machine
+proof of concept.
 
-## Next: Drum Synth track
+## Next: drum synth plugin
 
-A clean, separate **Drum Synth** track in the instrument menu: 16 pads, each a synthesized drum (Kick, Snare, HiHat,
-Tom, Clap) on the same sequencer as everything else, with mono re-strike per pad and no click. Our own lean engines, no
-third-party DSP. Partly built (native keys and the audio-core engine with the Kick); the track, grid, editing page and
-the other engines remain, about 6-9 sprints. The main risks are audio-core room and the CPU of a busy kit.
+Drums go plugin-first on 1.7.1 (decided 2026-12-06): a drum kit plugin with 8 synthesized sounds, where a pad in the
+top row and the one below it are A / B variations of the same sound that choke each other (closed / open hat), and a
+few knobs per sound. Our own lean engines, no third-party DSP. The native Drum Synth track built for 1.6.8 (native keys
+and the audio-core Kick) is no longer the target; it stays possible later if the stock UI allows it cleanly. Melodic
+synths are plugin-first too.
 
 ## Later
 
@@ -54,8 +68,6 @@ the other engines remain, about 6-9 sprints. The main risks are audio-core room 
   so their results save and load like anything else.
 - **Settings UI** for the polyphony cap, and pressure / MIDI-out velocity response curves (linear / exp / log).
 - **Aftertouch on drum (one-shot) tracks** (recording is piano-roll only for now).
-- **A web patcher** (GitHub Pages) so friends can patch their stock firmware in the browser. Low priority:
-  `BUILDING.md` covers it today.
 
 ## Further plans
 

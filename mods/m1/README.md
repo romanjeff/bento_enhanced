@@ -1,8 +1,11 @@
-# bento_enhanced firmware mods (stock Bento 1.6.8)
+# bento_enhanced firmware mods (stock Bento 1.7.1, and 1.6.8 for the previous line)
 
-**Current version: v4.47** (shows as `BE4.47` on the boot screen), built directly on **stock Bento
-1.6.8** ([release notes](../../docs/release-notes-v4.47.md)); to build and install it yourself, see
-[`BUILDING.md`](../../BUILDING.md). Since BE4.00 the base is 1.6.8 ([`docs/plan-168-port.md`](../../docs/plan-168-port.md));
+**Standard build: v5.05** (shows as `BE5.05` on the boot screen), built on **stock Bento 1.7.1**
+([release notes](../../docs/release-notes-v5.05.md), what it leaves out compared with v4.47 included; port plan and
+measurements: [`docs/plan-171-port.md`](../../docs/plan-171-port.md)). **Previous line: v4.47** (`BE4.47`) on
+**stock Bento 1.6.8** ([release notes](../../docs/release-notes-v4.47.md)). One build.py builds both: the base comes
+from the stock image. To build and install it yourself, see [`BUILDING.md`](../../BUILDING.md). The feature sections
+below were written for 1.6.8 (and 1.6.1 before it); `docs/plan-171-port.md` says, per group, what is on 1.7.1. From BE4.00 to v4.47 the base was 1.6.8 ([`docs/plan-168-port.md`](../../docs/plan-168-port.md));
 the v3.x builds (the last published release [v3.40](https://github.com/romanjeff/bento_enhanced/releases/tag/v3.40),
 `BE3.40`) were on stock 1.6.1, and the sections below that name 1.6.1 are that history. Since
 v2.3 nothing here depends on
@@ -64,7 +67,7 @@ counted in the log (`skipped`).
 Use the normal bootloader procedure. **This never touches the bootloader**, so
 reinstalling stock always works.
 
-1. Build and package: `python tools/make_kit.py <stock 1.6.8 zip or folder> <out dir>` writes
+1. Build and package: `python tools/make_kit.py <stock 1.7.1 (or 1.6.8) zip or folder> <out dir>` writes
    `<out dir>/bento_enhanced-v<ver>/` with `01_TEST_FIRMWARE/` (this build) and
    `03_RESTORE_STOCK/` (your stock pair). Step by step: [`BUILDING.md`](../../BUILDING.md).
 2. Copy `bento1.bin` and `bento2.bin` to the SD card root.
@@ -85,7 +88,7 @@ checks the stock pair, runs build.py, packages the kit, compares the image with
 [`tools/release_hashes.json`](../../tools/release_hashes.json) and, with `--test`, runs the suites.
 
 ```
-python tools/make_kit.py <stock 1.6.8 zip / folder / bento1.bin> <out dir> [--test] [--force] [--keep-build] [--set BE_DISABLE=...]
+python tools/make_kit.py <stock 1.7.1 or 1.6.8 zip / folder / bento1.bin> <out dir> [--test] [--force] [--keep-build] [--set BE_DISABLE=...]
 python build.py --base <stock bento1.bin> --out <new dir>          # mods/m1: the build alone
 python test_<suite>.py <stock bento1.bin> <out dir>                # one suite
 ```

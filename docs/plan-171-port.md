@@ -767,6 +767,15 @@ plan-synths-168.md and plan-v4.47-clean-start.md point here for 1.7.1's size. Su
 940 tests, 120 skipped, 0 failures (test-results-20261207-225212); test_analog + test_polyat also pass on the 1.6.8 default
 build (538cf218, identical); `tools/test_build_identity.py` all identical (M). Kit: `flash/bento_enhanced-v5.05`.
 
+## Release (2026-12-08: 5.05 as the standard build; branch release-5.05)
+Jeff: "I want 5.05 on 1.7.1 to be the standard build." Branch `release-5.05` (main + `git merge --no-ff port-171`)
+makes 5.05 on stock 1.7.1 the recommended build and keeps v4.47 on stock 1.6.8 as the legacy line (v4.47's image and
+`web/patches/v4.47.json` byte-identical, M). Multi-base tooling: `tools/release_hashes.json` `recommended_base` /
+`bases`, make_kit picks the base from `bento1.bin`, the exporter takes each release's own base and checks the other
+base's stock too, index.json format 2 with a default per base, the page leads with "update to stock 1.7.1, then
+patch". Docs: `docs/release-notes-v5.05.md`, `docs/checklist-v5.05.txt`, `docs/web-patcher.md` "Several bases".
+5.05 is a labelled test build until the commit "Mark 5.05 device-tested (Jeff's device boot)".
+
 ## Plugins
 Prototypes (SDK work copy `bento_mods\plugin SDK\work\`, all pass `mpsdk test`/`build`, each independently reviewed;
 CPU is emulated instr/sample against a 500-cycle budget, pending device CPI):
