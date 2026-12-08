@@ -54,7 +54,7 @@ Why one zeroing stub on the M7 and none on the M4 (the choice was close):
 
 Our RAM on 1.6.8 (build.py `our_ram`, bases/stock_168.py): AXI 0x2404CDC0..0x2404D000 (RAMCHK axi), the slice
 0x2404D000..0x24050000 (offsets below; its upper part from +0x2000 holds DK4 and RAMCHK top), and in SDRAM the M1 Region
-0xC5FFC000 (16 KB), the synth area 0xC5FF4000 (32 KB), the price-check scratch 0xC5FF0000 (8 lines, read only), plus
+0xC5FFC000 (16 KB), the synth area 0xC5FF4000 (32 KB; 1.6.x. 1.7.1 since 5.05: 4 KB at 0xC5FFB000, see plan-171-port.md "Synth area per base"), the price-check scratch 0xC5FF0000 (8 lines, read only), plus
 the M4's per-boot allocations from stock's UI bump allocator. **No DTCM, no SRAM4 (0x38000000), no backup SRAM
 (0x38800000) of ours**: our code is linked without .data / .bss (build.py refuses any) and no source names those
 addresses (S: grep). "v4.46" says what survived a reset and how it was trusted; "4.47" what it is now.

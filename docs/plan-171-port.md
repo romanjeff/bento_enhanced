@@ -733,7 +733,8 @@ out (omit_off) and Track FX are plugins (BE Strip), so 5.05 gives 1.7.1 analog's
   envelopes, Wavetable full FM) give the same output bytes and the same per-block instruction counts on 5.04 and 5.05. M7:
   region() is the one structural change. On 1.6.x the two pool-end marks (0xC5FF4000, 0xC5FFC000) differ in one bit and the
   compiler tested both with one `bic` + `cmp`; on 1.7.1 (0xC5FFB000, 0xC5FFC000) it is `cmp; it ne; cmpne`. Its fast path
-  is 39 instructions (5.04: 40) and pushes two registers fewer. region_reserve (once a boot) grew 24 B; the take itself is
+  is the same length (40 instructions counting the `it`; 5.04: 40) and pushes two registers fewer (review: the first
+  count, 39, left the `it` out). region_reserve (once a boot) grew 24 B; the take itself is
   31,359 instructions (5.04: 56,444: 4 KB zeroed instead of 32 KB). M7 code 11,424 B (+16).
 - **Tests.** test_analog AreaWatch: the area per base (typed 4 KB / 32 KB, the manifest's record, 4 KB alignment, above the
   probe scratch), the build.py refusal and the header's #errors (zig preprocessor), the render watch above (on 5.05: nothing
@@ -750,6 +751,21 @@ Suites (one full run_suites): 18 suites, 939 tests, 120 skipped, 0 failures
 test_diag, test_synth_ui, test_clean_start, test_inst_xml). `tools/test_build_identity.py`: all five 1.6.x images identical (M).
 Device (open): flash 5.05 after 5.04's checklist; M7MEM `ext left` about 2,253,056 B after the take, SYNTH_TAKE FULL, the
 Analog patch plays as on 5.04. The 5.04 kit (flash/bento_enhanced-v5.04) is untouched.
+
+**5.05 review (2026-12-07; image unchanged, 9c75f51b).** Safety: no device-safety defect. On 1.7.1 the analog layout now
+ends exactly at the Region (FM buffer B's end, +0x1000 = M1_REGION_ADDR), so FM buffer B's writers (bounded to
+AN_FM_FRAMES) are now what protects the Region; test_analog SubFm's long-block case now also watches that nothing is written
+at or past +0x1000 (M). region()'s count corrected above (40 counting the `it`). test_analog's "area not ours" case restored
+the old 48 KB total; it is per base now. Tests (17 mutants on a scratch copy): every requested mutant was caught; the
+survivors were the Region-only header clear at the old 0xC000 threshold (now killed: test_polyat
+keeps_a_megabyte_else_the_region_alone also tries left = TOTAL and, on 1.7.1, 0xC000 - 4; M) and build()'s own
+drum_area_check calls removed (now killed: test_analog AreaWatch.test_a_drum_build_on_this_base_is_refused_by_build runs
+build.build with BE_ENABLE=drums on 1.7.1 and expects the area message, nothing written; M). synth_stamp at the old area is
+equivalent on 1.7.1 (BOOT_GEN() is 1: it always returns early; I). test_synth_area_comes_with_the_region now also checks the
+take's cache-line set (a second test of that extent). test_drums / test_drum_ui keep 1.6.8's 32 KB (drums build only there).
+plan-synths-168.md and plan-v4.47-clean-start.md point here for 1.7.1's size. Suites on `~/bento/out/m1-p5r`: 18 suites,
+940 tests, 120 skipped, 0 failures (test-results-20261207-225212); test_analog + test_polyat also pass on the 1.6.8 default
+build (538cf218, identical); `tools/test_build_identity.py` all identical (M). Kit: `flash/bento_enhanced-v5.05`.
 
 ## Plugins
 Prototypes (SDK work copy `bento_mods\plugin SDK\work\`, all pass `mpsdk test`/`build`, each independently reviewed;

@@ -318,7 +318,13 @@ class RegionReservation(unittest.TestCase):
         if not SYNTH:
             self.skipTest("no synth groups in this image (1.6.1): the v3.70 reservation")
         self.u.mem_write(SA, bytes([0xA5]) * SYNTH_BYTES)
+        ops = set()                                 # 5.05 review: a second test of the take's cache-line extent
+        def w(uc, k, a, n, v, _):
+            if 0xC0000000 <= (v & 0xFFFFFFFF) < 0xD0000000: ops.add((v & 0xFFFFFFFF) & ~31)
+        h = self.u.hook_add(UC_HOOK_MEM_WRITE, w, begin=0xE000EF5C, end=0xE000EF73); self.u.ctl_flush_tb()
         self.touch()
+        self.u.hook_del(h)
+        self.assertEqual(sorted(x for x in ops if x < REGION), list(range(SA, REGION, 32)), "the area's lines, every one, no other")
         self.assertEqual(self.state(), self.reserved(), "one drop: Region + synth area (48 KB; 20 KB on 1.7.1)")
         self.assertEqual(self.synth_head(), (0x37534542, 1, 2, TOTAL, 1), "M7 header: magic, generation 1, layout 2, total, boot 1")
         self.assertEqual(self.take_word(), 0xA5 << 24 | 1, "SYNTH_TAKE: both taken, no Region-only take")
@@ -381,7 +387,12 @@ class RegionReservation(unittest.TestCase):
         v4.10 did; only the synth area is left out, and SYNTH_TAKE says so for the black box."""
         if not SYNTH:
             self.skipTest("no synth groups in this image")
-        for left, taken in ((TOTAL + SYNTH_MARGIN - 4, False), (TOTAL + SYNTH_MARGIN, True)):
+        # 5.05 review (mutant: the Region-only header clear at the old 0xC000): the boundary left = TOTAL clears the header,
+        # and on 1.7.1 so does everything up to the old 48 KB total
+        cases = [(TOTAL, False), (TOTAL + SYNTH_MARGIN - 4, False), (TOTAL + SYNTH_MARGIN, True)]
+        if TOTAL < 0xC000:
+            cases.insert(1, (0xC000 - 4, False))
+        for left, taken in cases:
             with self.subTest(left=hex(left)):
                 v = Voices(); u = v.u
                 pool(u, left)

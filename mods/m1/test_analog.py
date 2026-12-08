@@ -994,7 +994,7 @@ class Oscillator(unittest.TestCase):
         r = Rig(); root, v = r.voice(0x21); r.table(0, 0x21, 1); r.shape(v, 0, 0.5); r.note(v, 60)
         r.render(root, v, oscs=(0,)); r.block()
         before = bytes(r.u.mem_read(r.osc(v, 0) + S.OSC_KERNEL, 0xC0))
-        r.w32(S.POOL_LEFT_RAM, 0x100000 + 0xC000)               # stock's startup restored the counters: not taken
+        r.w32(S.POOL_LEFT_RAM, 0x100000 + 0x4000 + SYNTH_BYTES)  # stock's startup restored the counters: not taken (P5: per base)
         r.track_pcs = True
         out, _ = r.render(root, v, oscs=(0,))
         self.assertNotIn(S.WT_OSC_RENDER, r.pcs, "not stock's render")
@@ -3780,8 +3780,14 @@ class SubCopy(unittest.TestCase):
                 r.note(v, 60)
                 r.u.mem_write(SA + SA_FMBUF_A, b"\x5a" * (4 * AN_FM_FRAMES))
                 calls = fm_capture(r)
+                past = []                           # 5.05 review: on 1.7.1 the Region starts at +0x1000 (FM buffer B's end)
+                hk = r.u.hook_add(UC_HOOK_MEM_WRITE, lambda uc, k, a, sz, val, _: past.append(a - SA),
+                                  begin=SA + 0x1000, end=SA + 0x1000 + 0x4000 - 1)
+                r.u.ctl_flush_tb()
                 for _ in range(3):
                     r.render(root, v, n, (0, 1)); r.block()
+                r.u.hook_del(hk)
+                self.assertEqual(past, [], "no write at or past FM buffer B's end (+0x1000: the Region on 1.7.1)")
                 a = bytes(r.u.mem_read(SA + SA_FMBUF_A, 4 * AN_FM_FRAMES))
                 self.assertEqual(r.r32(SA + SA_FMSTATS + FM_SKIPPED), 0 if fill else 3, "fm_skipped: OSC1, 3 blocks (BE4.43)")
                 self.assertEqual(r.r32(SA + SA_RUN + RUN_FMTAG) & 1, int(fill), "Run.fmtag")
@@ -9728,6 +9734,23 @@ class AreaWatch(unittest.TestCase):
                         self.assertEqual((p.returncode, p.stderr), (0, ""))
                     else:
                         self.assertNotEqual(p.returncode, 0); self.assertIn(err, p.stderr)
+
+    def test_a_drum_build_on_this_base_is_refused_by_build(self):
+        """5.05 review: build() itself calls drum_area_check before plan(), so BE_ENABLE=drums on 1.7.1 is refused naming the
+        area (not plan()'s 'not ported'), and nothing is written to the output directory."""
+        import tempfile
+        if S.module != "stock_171":
+            self.skipTest("the small area is 1.7.1's (1.6.x builds drums)")
+        saved = (build.ENABLED, build.DISABLED, build.OMITTED)
+        try:
+            build.ENABLED = {"drums"}
+            with tempfile.TemporaryDirectory() as d:
+                out = Path(d) / "out"
+                with self.assertRaisesRegex(SystemExit, r"drums need the synth area up to \+0x4600"):
+                    build.build(STOCK_IMG, out)
+                self.assertFalse(out.exists(), "nothing built")
+        finally:
+            build.ENABLED, build.DISABLED, build.OMITTED = saved
 
     def watch(self, r, seen):
         """seen: {"n": accesses, "lo" / "hi": the lowest offset / highest end, "out": {(offset, size, kind)} outside}."""

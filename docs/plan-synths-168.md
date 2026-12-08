@@ -218,7 +218,8 @@ Stock's zero gap is 0x080CFC5C..0x080E0000, 66,468 B. 0x080CFC5C is the M7 .data
 - **Expected `ext left` on 1.6.8:** 3,356,904 (I), that is the predicted 3,389,672 with the Region minus
   32,768. The v4.10 log Jeff is producing gives the real base figure.
 
-Synth area **0xC5FF4000..0xC5FFC000** (SYNTH_AREA, 32 KB). PROBE_SCRATCH (0xC5FF0000, 256 B) stays below,
+Synth area **0xC5FF4000..0xC5FFC000** (SYNTH_AREA, 32 KB; 1.6.x. On 1.7.1 since 5.05 it is 4 KB at 0xC5FFB000, a 20 KB
+reservation: [`plan-171-port.md`](plan-171-port.md) "Synth area per base"). PROBE_SCRATCH (0xC5FF0000, 256 B) stays below,
 with 16 KB of margin.
 
 | Offset | Size | Writer | Contents |
