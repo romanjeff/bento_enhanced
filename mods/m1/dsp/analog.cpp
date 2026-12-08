@@ -159,6 +159,7 @@ static_assert(SA_RUN + sizeof(Run) <= SA_ANCACHE && SA_ANCACHE + SA_ANCACHE_N * 
 /* P3: the FM buffers end where the drum knob table starts; the FM stats line sits after the drum stats, inside what the M7
  * zeroes at its take (+0x40..+0x200, m7_polyat.c synth_take) */
 static_assert(SA_FMBUF_A + 4u * AN_FM_FRAMES == SA_FMBUF_B && SA_FMBUF_B + 4u * AN_FM_FRAMES == SA_DKTAB, "FM buffers A, B");
+static_assert(SA_FMBUF_B + 4u * AN_FM_FRAMES <= SYNTH_BYTES, "P5: the FM buffers inside this base's synth area");
 static_assert(sizeof(SaFmStats) == 32 && SA_DSTATS + sizeof(SaDrumStats) <= SA_FMSTATS && SA_FMSTATS + sizeof(SaFmStats) <= 0x200u,
               "FM stats line");
 /* BE4.45 X2 (docs/plan-fm-targets.md): one Wavetable root's Mod Matrix routings on our three destinations, as stock's connect

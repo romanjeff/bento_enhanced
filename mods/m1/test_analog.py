@@ -44,7 +44,7 @@ restated for the envelope's defaults and 0x1A4 as FM Atk.
 import json, math, os, random, struct, sys, types, unittest
 from fractions import Fraction
 from pathlib import Path
-from unicorn import Uc, UcError, UC_ARCH_ARM, UC_MODE_THUMB, UC_MODE_MCLASS, UC_HOOK_CODE, UC_HOOK_MEM_READ, UC_HOOK_MEM_WRITE
+from unicorn import Uc, UcError, UC_ARCH_ARM, UC_MODE_THUMB, UC_MODE_MCLASS, UC_HOOK_CODE, UC_HOOK_MEM_READ, UC_HOOK_MEM_WRITE, UC_MEM_WRITE
 from unicorn.arm_const import *
 from capstone import Cs, CS_ARCH_ARM, CS_MODE_THUMB, CS_MODE_MCLASS
 import numpy as np
@@ -85,8 +85,8 @@ BASE = 0x08040000
 SENT = 0x20000100            # harness return pad  # addr-ok: harness
 STACK = 0x2001F000           # harness stack (DTCM top)  # addr-ok: harness
 HEAP = 0x24010000            # harness: voices, buffers, roots  # addr-ok: harness
-# synth area (synth_shared.h, typed here independently): 32 KB below the Region
-SYNTH_BYTES = 0x8000
+# synth area (synth_shared.h, typed here independently): 32 KB below the Region; P5 (5.05): 4 KB on 1.7.1
+SYNTH_BYTES = 0x1000 if S.module == "stock_171" else 0x8000   # P5: synth_shared.h SYNTH_BYTES per base (typed): 4 KB on 1.7.1
 SA = S.REGION - SYNTH_BYTES if HAVE else 0
 M7_MAGIC, M4_MAGIC = 0x37534542, 0x34534542
 SA_M7, SA_M4, SA_STATS, SA_RUN = 0x0, 0x20, 0x40, 0x400
@@ -184,7 +184,7 @@ class Rig:
         self.voices = {}                                             # handle -> its voices (the M4's track)
         # the reservation is held: stock's pool counters say the pool ends at the synth area
         self.w32(S.POOL_CUR_RAM, SA - 0x100000); self.w32(S.POOL_LEFT_RAM, 0x100000)
-        u.mem_write(SA, struct.pack("<4I", M7_MAGIC, 1, 1, 0xC000))
+        u.mem_write(SA, struct.pack("<4I", M7_MAGIC, 1, 1, 0x4000 + SYNTH_BYTES))
         u.mem_write(SA + SA_M4, struct.pack("<4I", M4_MAGIC, 1, 1, 2))
         self.serial = 2
         self.idx = 1
@@ -9675,6 +9675,106 @@ class FmEnvToFmDepth(unittest.TestCase):
 def r_settings(r, osc):
     """AnProps of an oscillator: (type, shape, sync, fmatk, glide, subfm, fm12, fmdec, envf)."""
     return struct.unpack("<BBBBHHHBB", r.u.mem_read(osc + S.OSC_KERNEL + PROPS_AT, 12))
+
+
+@unittest.skipUnless(HAVE, "no analog group in this image (1.6.1, or left out)")
+class AreaWatch(unittest.TestCase):
+    """P5 (5.05): the synth area is per base (synth_shared.h SYNTH_BYTES: 32 KB on 1.6.x, 4 KB on 1.7.1, typed here). Analog's
+    layout ends at FM buffer B's end (+0x1000). The build's manifest names the area; and an access watch (reads, writes and
+    the cache line operations' addresses) over SDRAM from the probe scratch to the pool's end, across X2Identity's eight cases
+    (Analog / Wavetable pairs, Sub FM, FM 1>2, envelopes, a Position LFO), routed Sub FM / FM 1>2 (the X2 store) and 20 roots
+    gliding (more than the 16 glide lines: the victim path), sees nothing outside [SA, SA + SYNTH_BYTES) and nothing at or
+    above SA + 0x1000 on any base."""
+    LO = S.REGION - 0x10000 + 0x100 if HAVE else 0                 # above the M7's probe scratch (PROBE_SCRATCH + 0x100)
+
+    def test_the_area_per_base(self):
+        self.assertEqual(SYNTH_BYTES, 0x1000 if S.module == "stock_171" else 0x8000)
+        self.assertEqual((SA, SA + SYNTH_BYTES), (S.REGION - SYNTH_BYTES, S.REGION), "directly below the Region")
+        self.assertEqual(S.EXT_POOL_END - SA, 0x5000 if S.module == "stock_171" else 0xC000, "the one reservation")
+        self.assertEqual(SA & 0xFFF, 0, "4 KB aligned (every 32 B line the area's own)")
+        self.assertEqual(MAN.get("synth_area"), dict(at=hex(SA), bytes=SYNTH_BYTES), "the build's own record")
+        self.assertGreaterEqual(SA, S.PROBE_SCRATCH + 0x100, "above the M7's price-check scratch")
+
+    def test_a_drum_build_needs_the_large_area(self):
+        """build.py refuses drums on a base whose area is smaller than the drums' layout (+0x4600; 1.7.1 since 5.05), and
+        synth_shared.h stops the compile the same way (a drum source with BE_SYNTH_BYTES 0x1000), or an area smaller than
+        analog's layout (+0x1000), whatever the drums."""
+        import subprocess, tempfile
+        self.assertEqual({m: build.synth_bytes(m) for m in build.BASE_SETTINGS},
+                         dict(stock_161=0x8000, stock_168=0x8000, stock_171=0x1000))
+        self.assertEqual(build.synth_flags("stock_168"), ())
+        self.assertEqual(build.synth_flags("stock_171"), ("-DBE_SYNTH_BYTES=0x1000u",))
+        build.drum_area_check("stock_168", True); build.drum_area_check("stock_171", False)
+        with self.assertRaisesRegex(SystemExit, r"drums need the synth area up to \+0x4600, but stock_171's is 0x1000"):
+            build.drum_area_check("stock_171", True)
+        with tempfile.TemporaryDirectory() as d:
+            src = Path(d) / "t.c"; src.write_text('#include "synth_shared.h"\nint x;\n')
+            def cc(*flags):
+                return subprocess.run([sys.executable, "-m", "ziglang", "cc", "-target", "thumb-freestanding-eabi", "-mcpu=cortex_m7",
+                                       "-E", "-o", os.devnull, "-include", str((BUILD / "stock_syms.h").resolve()),
+                                       f"-I{Path(build.__file__).resolve().parent}", *flags, str(src)],
+                                      capture_output=True, text=True, cwd=d)
+            for flags, err in ((("-DBE_SYNTH_BYTES=0x1000u", "-DBE_NO_DRUMS"), None),
+                               (("-DBE_SYNTH_BYTES=0x1000u", "-DBE_OMIT_DRUMS"), None),
+                               (("-DBE_NO_DRUMS",), None), ((), None),
+                               (("-DBE_SYNTH_BYTES=0x1000u",), "drums need SA_DRUMS_END"),
+                               (("-DBE_SYNTH_BYTES=0x4000u",), "drums need SA_DRUMS_END"),
+                               (("-DBE_SYNTH_BYTES=0x5000u",), None),
+                               (("-DBE_SYNTH_BYTES=0x0u", "-DBE_NO_DRUMS"), "analog layout does not fit"),
+                               (("-DBE_SYNTH_BYTES=0x1800u", "-DBE_NO_DRUMS"), "whole 4 KB pages")):
+                with self.subTest(flags=flags):
+                    p = cc(*flags)
+                    if err is None:
+                        self.assertEqual((p.returncode, p.stderr), (0, ""))
+                    else:
+                        self.assertNotEqual(p.returncode, 0); self.assertIn(err, p.stderr)
+
+    def watch(self, r, seen):
+        """seen: {"n": accesses, "lo" / "hi": the lowest offset / highest end, "out": {(offset, size, kind)} outside}."""
+        lo, hi = self.LO, S.EXT_POOL_END
+        def note(o, n, kind):
+            seen["n"] += 1; seen["lo"] = min(seen["lo"], o); seen["hi"] = max(seen["hi"], o + n)
+            if not (0 <= o and o + n <= SYNTH_BYTES):
+                seen["out"].add((o, n, kind))
+        def mem(uc, acc, a, n, v, _):
+            if lo <= a < hi:
+                note(a - SA, n, "w" if acc == UC_MEM_WRITE else "r")
+        def op(uc, acc, a, n, v, _):
+            if lo <= (v & 0xFFFFFFFF) < hi:
+                note((v & 0xFFFFFFFF) - SA, 32, "line")
+        r.u.hook_add(UC_HOOK_MEM_READ | UC_HOOK_MEM_WRITE, mem, begin=lo, end=hi - 1)
+        r.u.hook_add(UC_HOOK_MEM_WRITE, op, begin=0xE000EF5C, end=0xE000EF73)   # DCIMVAC .. DCCIMVAC (synth_shared.h)
+        r.u.ctl_flush_tb()
+
+    def test_renders_stay_inside_this_bases_area(self):
+        seen = dict(n=0, lo=1 << 32, hi=-(1 << 32), out=set())
+        for name, kw in X2Identity.CASES:                             # the device's path, every FM / envelope combination
+            r = Rig(); self.watch(r, seen)
+            outs, _, _, _ = X2Identity.run_case(self, r, kw)
+            self.assertGreater(len(set(outs)), 1, f"{name}: the voice plays")
+        for types in ((1, 1), (0, 0)):                                # routed destinations: the X2 store and its run state
+            r = Rig(); self.watch(r, seen)
+            w = WtVoice(self, types=types, sub=200, x12=200, capture=False, rig=r)
+            for inst, key in X2_DESTS:
+                wt_route(w.r, w.root, inst, key, 0, SRC_VEL, 600)
+            w.r.wf(w.v + 0x38, 0.7)
+            w.run(6)
+            self.assertTrue(x2_store(w.r), "the X2 store holds the routings")
+        r = Rig(); self.watch(r, seen)                                # 20 roots on 16 glide lines
+        vs = []
+        for i in range(20):
+            root, v = r.voice(0x5000 + i); r.table(0, 0x5000 + i, 1, glide=400); r.note(v, 48 + i); vs.append((root, v))
+        for b in range(3):
+            for root, v in vs:
+                r.render(root, v); r.note(v, 60 + b)
+            r.block()
+        self.assertGreater(stat(r, 13), 16, "more roots than glide lines: lines were replaced")
+        self.assertGreater(seen["n"], 0, "the watch saw the area (control)")
+        self.assertEqual(sorted(seen["out"]), [], "accesses outside [SA, SA + SYNTH_BYTES)")
+        self.assertLessEqual(seen["hi"], 0x1000, "analog's accesses end at FM buffer B's end (+0x1000) on every base")
+        self.assertGreater(seen["hi"], 0xC00, "FM buffer B was used (control)")
+        print(f"\n  AreaWatch: {seen['n']} accesses, offsets +{seen['lo']:#x} .. +{seen['hi']:#x} of {SYNTH_BYTES:#x}",
+              file=sys.stderr)
 
 
 XBASE168 = Path(os.environ.get("BE_XBASE168", str(Path.home() / "bento" / "out" / "m1-be446")))   # a 1.6.8 analog build

@@ -128,7 +128,11 @@ BASE_SETTINGS = {
     # cmp.w r3): build.py patches those, with no pad entry. dsp: the DSP ELF is split (dsp_split.ld): the per-sample / per-block
     # code in window A (bank 1, M7_DSP .. M7_DSP_LIMIT, 0x100 aligned, not 4 KB), the event-rate / conditional code at DSP_COLD in the
     # bank-2 append run (executes through the default map like M7_CODE; nothing of it runs before MPU_SETUP).
-    "stock_171": dict(version="5.04", proven_max=0x19FE98, doc_read_callers=6, prop_template_n=0x321, prop_template_form="movw",
+    # P5 (5.05; Jeff 2026-12-07, docs/plan-171-port.md P4 section "Synth area per base"): synth_bytes, the synth area below the
+    # Region on this base (synth_shared.h SYNTH_BYTES, passed as -DBE_SYNTH_BYTES: synth_flags). 1.7.1 has no drums (omit_off)
+    # and its Track FX are plugins, so the area is analog's 4 KB and the one reservation 20 KB (1.6.x: 32 KB, 48 KB; no key,
+    # no flag, byte-identical). A drum build here refuses (drum_area_check) until this is 0x8000 again.
+    "stock_171": dict(version="5.05", proven_max=0x19FE98, synth_bytes=0x1000, doc_read_callers=6, prop_template_n=0x321, prop_template_form="movw",
                       dsp=dict(split=True, align=0x100, hot_slack=0x400),
                       m4_flags=("-mstrict-align", "-DBE_REGION_UNTAKEN", "-DBE_ALLOC_ATOMIC", "-DBE_TRACE_STATS_ONLY",
                                 "-DBE_DOC_SKIP_PLUGINS", "-DBE_DRUM_SLOT_BACKOFF"),
@@ -863,6 +867,7 @@ def compile_elf(srcs, cpu, ld, out, origin, limit, extra=()):
            "-Wl,--gc-sections", "-include", str(syms_h), f"-I{out.parent}", f"-Wl,--script={ld}", "-Wl,--entry=0",
            *(SETTINGS["m4_flags"] if cpu == "cortex_m4" else SETTINGS["m7_flags"]),
            *stack_move_flags(S.module),                                    # diag_shared.h: moved bounds or #error
+           *synth_flags(S.module),                                         # P5: synth_shared.h SYNTH_BYTES (1.7.1)
            *[f"-DBE_NO_{g.upper()}" for g in sorted(DISABLED)], *omit_flags(OMITTED),
            *extra, *map(str, srcs), "-o", str(out)]
     subprocess.run(cmd, check=True)
@@ -948,7 +953,7 @@ def compile_dsp(srcs, ld, out, origin, limit, defines=(), cold=None):
               "-fno-unwind-tables", "-fno-asynchronous-unwind-tables", "-ffunction-sections", "-fdata-sections",
               "-Wall", "-Werror", "-Wdouble-promotion", "-include", str(syms_h), f"-I{out.parent}",
               *[f"-I{HERE / d}" for d in DSP_INCLUDES],
-              *[f"-DBE_NO_{g.upper()}" for g in sorted(DISABLED)], *wt_mip_defines(), *defines]
+              *[f"-DBE_NO_{g.upper()}" for g in sorted(DISABLED)], *wt_mip_defines(), *synth_flags(S.module), *defines]
     objs = []
     for src in srcs:
         o = out.parent / ("dsp_" + Path(src).stem + ".o")
@@ -1183,11 +1188,29 @@ def shared_define(name):
         raise SystemExit(f"diag_shared.h: no {name}")
     return int(m.group(1), 16)
 
-def synth_bytes():
+def synth_bytes(module):
+    """P5: the synth area's bytes on this base: BASE_SETTINGS synth_bytes, else synth_shared.h's default (1.6.x: 32 KB)."""
     m = re.search(r"^#define SYNTH_BYTES (0x[0-9A-Fa-f]+)u", (HERE / "synth_shared.h").read_text(), re.M)
     if not m:
         raise SystemExit("synth_shared.h: no SYNTH_BYTES")
-    return int(m.group(1), 16)
+    return BASE_SETTINGS[module].get("synth_bytes", int(m.group(1), 16))
+
+SA_ANALOG_END = 0x1000          # synth_shared.h SA_ANALOG_END (FM buffer B's end); the header's #if checks it as well
+def synth_flags(module):
+    """P5: -DBE_SYNTH_BYTES on a base that sets synth_bytes (1.7.1); none on 1.6.x, so its compiles are unchanged."""
+    v = BASE_SETTINGS[module].get("synth_bytes")
+    if v is None:
+        return ()
+    if v & 0xFFF or v < SA_ANALOG_END:
+        raise SystemExit(f"BASE_SETTINGS[{module!r}] synth_bytes {v:#x}: whole 4 KB pages, at least the analog layout ({SA_ANALOG_END:#x})")
+    return (f"-DBE_SYNTH_BYTES={v:#x}u",)
+
+def drum_area_check(module, drums):
+    """P5: drums use the area up to SA_DRUN + 0x200 (+0x4600); a base whose area is smaller (1.7.1: 4 KB) refuses a drum build."""
+    end = synth_define("SA_DRUN") + 0x200
+    if drums and synth_bytes(module) < end:
+        raise SystemExit(f"drums need the synth area up to +{end:#x}, but {module}'s is {synth_bytes(module):#x} B "
+                         f"(BASE_SETTINGS synth_bytes, P5): set it back to 0x8000 to build drums on this base")
 
 def synth_define(name):
     m = re.search(rf"^#define {name} (0x[0-9A-Fa-f]+)u", (HERE / "synth_shared.h").read_text(), re.M)
@@ -1293,7 +1316,7 @@ def check_region_assumptions(img, S, synth=False):
     if lo + shared_define("M1_REGION_RESERVE") != hi:
         fail("the Region does not end at the pool's end")
     if synth:
-        lo -= synth_bytes()                     # one reservation: synth area + Region (m7_polyat.c region_reserve)
+        lo -= synth_bytes(S.module)             # one reservation: synth area + Region (m7_polyat.c region_reserve)
         if lo & 0xFFF:
             fail(f"the synth area {lo:#x} is not 4 KB aligned")
     if word(S.POOL_INIT_FLASH) != S.POOL_LEFT_INIT or word(S.POOL_INIT_FLASH + 4) != S.POOL_CUR_INIT:
@@ -1439,7 +1462,7 @@ def check_boot_check(img, S):
     limit = struct.unpack_from("<I", img, lim - BASE)[0]
     if not S.OUR_M7_STACK_TOP <= limit or not S.D2_SLICE_END <= limit:
         fail(f"our stack top {S.OUR_M7_STACK_TOP:#x} / slice end {S.D2_SLICE_END:#x} is above its limit {limit:#x}")
-    if S.POOL_LEFT_INIT < 0x100000 + shared_define("M1_REGION_RESERVE") + synth_bytes():
+    if S.POOL_LEFT_INIT < 0x100000 + shared_define("M1_REGION_RESERVE") + synth_bytes(S.module):
         fail("the ext pool cannot keep 1 MB after our reservation")
 
 
@@ -1572,7 +1595,11 @@ def build(base_img, out):
     s = bases.select(base_img)                   # refuses an unknown image; REVIEW entries can't be read
     if s.module in BASE_SETTINGS:                # per-base default-off groups (1.6.8: mx, deferred); BE_ENABLE asks for one
         DISABLED = DISABLED | (set(BASE_SETTINGS[s.module].get("default_off", ())) - ENABLED)
+    if s.module in BASE_SETTINGS:
+        drum_area_check(s.module, "drums" in ENABLED)   # P5: before plan()'s refusal, so the message names the area
     included, omitted, refused, needs = plan(s, DISABLED)
+    if s.module in BASE_SETTINGS:
+        drum_area_check(s.module, "drums" in included)
     if refused:                                  # an enabled feature (or core) uses a draft entry
         raise SystemExit(refuse_message(s, refused, omitted))
     OMITTED = set(omitted)
@@ -2022,7 +2049,8 @@ def build(base_img, out):
                m7_code_bytes=len(code7), m4_code_bytes=len(code4), trampoline_bytes=len(tramps), writes=writes)
     if synth:                                    # S6a / S6c
         man.update(dsp_symbols={k: hex(v) for k, v in sd.items()}, dsp_code_bytes=dsp_bytes, synth_code_bytes=synth_bytes_,
-                   wt_mip=WT_MIP)
+                   wt_mip=WT_MIP, synth_area=dict(at=hex(S.EXT_POOL_END - shared_define("M1_REGION_RESERVE") - synth_bytes(S.module)),
+                                                  bytes=synth_bytes(S.module)))   # P5
         if SETTINGS.get("dsp"):                    # P4: the split DSP's two parts and window A's slack
             man.update(dsp_hot_bytes=dsp_bytes, dsp_cold_bytes=len(cold_code), dsp_cold_at=hex(DSP_COLD),
                        dsp_window_slack=S.M7_DSP_LIMIT - (S.M7_DSP + DSP_TRAMP_BYTES + dsp_bytes))

@@ -576,6 +576,7 @@ Decisions and findings:
   boot's take word first); tests follow (test_diag REGION_UNTAKEN only with both synths left out). With analog the M7 now takes
   the Region and the 32 KB synth area at the first audio block once the M4 is up (m1_region_poll): B1 measured the plugin
   manager's boot arenas (1,130,432 B) and 2,273,536 B left on the device (P0), so the full take keeps about 1.12 MB over
+  [5.05: the area is 4 KB on 1.7.1, the take 20 KB, about 1.15 MB over: see "Synth area per base" below]
   stock's 1 MB check (I until the device line).
 - M7 code 11,408 B (+376), M4 code 19,884 B (+776, slot 22,528: 2,644 B left), trampolines unchanged (472 B).
 
@@ -618,7 +619,7 @@ Open after P4 (device):
 - Flash 5.04: an Analog patch on a Wavetable track (Type, Shape, Sync, Glide, Sub FM, FM 1>2, FM Atk / Dec on the encoders; the
   pane titles OSC1 / OSC2, the Shape dial, no WAV browser from a double tap on an Analog pane, the 1.7.1 hint on a Wavetable
   one); FM Env 1 / 2 in the Mod Matrix and Sub FM / FM 1>2 as destinations, piano-roll lanes on them; save (XML v3), reload, and
-  load a BE4.46 (1.6.8) project. Black box: `ANALOG` keys=1, `M7MEM ext left` about 2,224,384 B after the take, SYNTH_TAKE
+  load a BE4.46 (1.6.8) project. Black box: `ANALOG` keys=1, `M7MEM ext left` about 2,224,384 B after the take (5.05: about 2,253,056 B), SYNTH_TAKE
   FULL, FMSTATS fm_skipped 0 (it rises if 1.7.1's render scope ever runs the oscillators at another 2N), the ANALOG avg / peak
   next to stock's PASS_TIMER with an insert plugin on the same track and a second one.
 - Review additions: a 10-note chord strike on a heavy Analog / WT-FM track with inserts (the onset rows), M7MEM
@@ -699,6 +700,56 @@ or wording. The five 1.6.x identity images are unchanged (M).
   kernels moved within their 32 B line (fm_slow, low_step, run_flat, wt_rd*; same address mod 8). Read these figures as I
   (1.6.8 CPI). Comparing the device's ANALOG avg / peak with the emulated count for the same patch, with and without
   inserts, gives 1.7.1's CPI.
+
+### Synth area per base (5.05, 2026-12-07; Jeff: "we don't need the Track FX space now that we have plugin support")
+The synth area below the Region was 32 KB on every base: analog +0x0000..+0x1000 (M7 / M4 headers, stats, run state, X2
+store, glide lines, FM buffers A / B; drum stats at +0x80 inside it), drums +0x1000..+0x4600 (knob lines, cells, run
+state), spare, and a Track FX reservation +0x6000..+0x8000 that no released build ever used. On 1.7.1 the drums are left
+out (omit_off) and Track FX are plugins (BE Strip), so 5.05 gives 1.7.1 analog's 4 KB alone.
+- **Sizes (M, the build and its manifest `synth_area`).** 1.6.1 / 1.6.8: area 32 KB at 0xC5FF4000, one reservation 48 KB
+  (unchanged, all five identity images byte-identical, M). 1.7.1: area 4 KB at 0xC5FFB000 (4 KB aligned, so every 32 B line
+  is the area's own), one reservation 16 KB Region + 4 KB = 20 KB (was 48 KB): 28 KB back to stock's pool.
+- **Pool left (I until the device line).** 2,273,536 B (P0's device figure) - 20,480 B = about 2,253,056 B after the take
+  (was 2,224,384 B), about 1.15 MB over stock's 1 MB check (was 1.12 MB). The device's M7MEM `ext left` is the check.
+- **Mechanism (S).** build.py BASE_SETTINGS `synth_bytes` (1.7.1: 0x1000; absent on 1.6.x) becomes `-DBE_SYNTH_BYTES=0x1000u`
+  on every M7 / M4 / DSP compile (synth_flags; none on 1.6.x, so their command lines are unchanged). synth_shared.h's
+  SYNTH_BYTES / SYNTH_TOTAL / SYNTH_AREA follow it, and so does everything that walks the area: region_reserve's take and
+  the pool-end marks, synth_take's zeroing and clean / invalidate loops, synth_stamp, the DSP's area_ok, m4_synth.c ready's
+  header total, the black box (it reads only the headers and stats, all below +0x200), check_region_assumptions and the
+  boot check's 1 MB margin.
+- **Guards (M: each one exercised by test_analog AreaWatch).** synth_shared.h stops the compile when analog's layout
+  (SA_ANALOG_END, FM buffer B's end, +0x1000) does not fit SYNTH_BYTES, when the size is not whole 4 KB pages, and when a
+  drum source (neither BE_OMIT_DRUMS nor BE_NO_DRUMS) is compiled with an area below SA_DRUMS_END (+0x4600); drums.cpp and
+  m4_synth.c assert their own extents against SYNTH_BYTES; analog.cpp asserts the FM buffers'. build.py refuses
+  `BE_ENABLE=drums` on 1.7.1 before plan() with "drums need the synth area up to +0x4600, but stock_171's is 0x1000 B ...:
+  set it back to 0x8000" (drum_area_check; M).
+- **Measured first (M, on the 5.04 image, before the change).** No literal in our code points at or above +0x1000: every
+  movw / movt pair or literal-pool word into the area is +0x0000..+0x0C00 (FM buffer B's base the highest), the M7's
+  zeroing loop bound and the Region aside. An access watch (reads, writes, cache line operations) over SDRAM from the probe
+  scratch to the pool end, across X2Identity's eight cases, routed Sub FM / FM 1>2 on both oscillator types and 20 roots
+  gliding (more than the 16 glide lines), saw offsets +0x0 .. +0x1000 exactly (114,092 accesses) on the 5.04 image.
+- **Performance (M).** DSP: every function is byte-identical apart from the area's address (movw immediates and literal-pool
+  words; same sizes, same instructions). X2Identity's eight renders and two 12-block heavy voices (Analog full FM with both
+  envelopes, Wavetable full FM) give the same output bytes and the same per-block instruction counts on 5.04 and 5.05. M7:
+  region() is the one structural change. On 1.6.x the two pool-end marks (0xC5FF4000, 0xC5FFC000) differ in one bit and the
+  compiler tested both with one `bic` + `cmp`; on 1.7.1 (0xC5FFB000, 0xC5FFC000) it is `cmp; it ne; cmpne`. Its fast path
+  is 39 instructions (5.04: 40) and pushes two registers fewer. region_reserve (once a boot) grew 24 B; the take itself is
+  31,359 instructions (5.04: 56,444: 4 KB zeroed instead of 32 KB). M7 code 11,424 B (+16).
+- **Tests.** test_analog AreaWatch: the area per base (typed 4 KB / 32 KB, the manifest's record, 4 KB alignment, above the
+  probe scratch), the build.py refusal and the header's #errors (zig preprocessor), the render watch above (on 5.05: nothing
+  outside [SA, SA + 0x1000)). test_polyat RegionReservation.test_the_take_writes_only_the_region_and_this_bases_area: a write
+  watch over the boot take sees no write or cache line operation in SDRAM outside the area and the Region; the 28 KB below
+  the area keep their bytes; every line of the area is cleaned. The typed sizes in test_analog, test_polyat, test_diag,
+  test_clean_start, test_synth_ui and test_inst_xml are per base (test_drums / test_drum_ui stay 1.6.8's: no drums on 1.7.1).
+  test_polyat's "Region only" case now starts from TOTAL - 0x800 (the 1.6.x 0x6000 is a full take on 1.7.1).
+
+Build `~/bento/out/m1-p5`: BE5.05, sha256 `9c75f51bfbca4315628403605e0a1255c1f94ef3f1dbfd11efdb13319ec8d694`, image 0x19CE14 B (ends 0x081DCE14, 12,420 B under the ceiling, unchanged),
+124 writes, reversal verified; DSP hot 28,692 B (window A 1,452 B left), cold 4,372 B, synth UI 17,284 B (all unchanged).
+Suites (one full run_suites): 18 suites, 939 tests, 120 skipped, 0 failures
+(test-results-20261207-213212). The changed suites also pass on the 1.6.8 default build (test_analog AreaWatch, test_polyat,
+test_diag, test_synth_ui, test_clean_start, test_inst_xml). `tools/test_build_identity.py`: all five 1.6.x images identical (M).
+Device (open): flash 5.05 after 5.04's checklist; M7MEM `ext left` about 2,253,056 B after the take, SYNTH_TAKE FULL, the
+Analog patch plays as on 5.04. The 5.04 kit (flash/bento_enhanced-v5.04) is untouched.
 
 ## Plugins
 Prototypes (SDK work copy `bento_mods\plugin SDK\work\`, all pass `mpsdk test`/`build`, each independently reviewed;

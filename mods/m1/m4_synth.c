@@ -357,6 +357,7 @@ static void put_knobs(volatile SaKnobs *t, u32 h, u32 word, u32 v0, u32 v1) {
     t->tail = s; t->head = s; dsb();
 }
 #define KTAB ((volatile SaKnobs *)SA(SA_DKTAB))
+_Static_assert(SA_DKTAB + SA_DKTAB_N * sizeof(SaKnobs) <= SYNTH_BYTES, "P5: the drum knob lines inside this base's synth area");
 #endif
 /* DK4 into the synth area when it changed, or for a new M7 generation / M4 boot. The M4 header's drum_serial moves by 2 on
  * each publish; its Analog serial stays 2 (nothing of Analog is published since BE4.40). */

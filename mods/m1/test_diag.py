@@ -1159,11 +1159,12 @@ class ReadinessDiagnostics(FatFsRig):
         self.tick(1000); self.m7_ready(); self.heap()
         self.assertEqual(left(), 3405824, "nothing before the first block")
         self.hb(1)
-        self.assertEqual(left(), 3405824 - 0xC000, "the Region and the synth area, one drop")
-        self.assertEqual(struct.unpack("<5I", self.u.mem_read(self.REGION - 0x8000, 20)), (0x37534542, 1, 2, 0xC000, 1),
+        sb = 0x1000 if S.module == "stock_171" else 0x8000   # P5: synth_shared.h SYNTH_BYTES per base (typed)
+        self.assertEqual(left(), 3405824 - 0x4000 - sb, "the Region and the synth area, one drop")
+        self.assertEqual(struct.unpack("<5I", self.u.mem_read(self.REGION - sb, 20)), (0x37534542, 1, 2, 0x4000 + sb, 1),
                          "the synth area's header, stamped for this M4 boot")
         self.hb(2)
-        self.assertEqual(left(), 3405824 - 0xC000, "once")
+        self.assertEqual(left(), 3405824 - 0x4000 - sb, "once")
 
     def test_m4_classifies_min_msp_by_this_images_stack_bounds(self):
         """P0 test review: the M4's summary (m4_diag.c counters) adds '(N B above bottom)' only for an MSP inside this image's

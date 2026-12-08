@@ -30,7 +30,8 @@ REGION = S.REGION
 # the Region struct (m7_polyat.c): note0_on ends at +0x2440; without the note-0 lines (note0 left out: 1.6.1, 1.7.1) at nmod's
 # end, +0x23F8 = 9208 (test_polyat; P4: first seen here on 1.7.1, whose analog build now takes and zeroes the Region)
 REGION_USED = 0x2440 if "note0" not in T.OMITTED else 9208
-SYNTH, SYNTH_BYTES = S.EXT_POOL_END - 0xC000, 0x8000  # synth_shared.h SYNTH_AREA, SYNTH_BYTES
+SYNTH_BYTES = 0x1000 if S.module == "stock_171" else 0x8000   # P5: synth_shared.h SYNTH_BYTES per base (typed): 4 KB on 1.7.1
+SYNTH = S.EXT_POOL_END - 0x4000 - SYNTH_BYTES          # synth_shared.h SYNTH_AREA
 UI = (0xC6000000, 0xC6200000)                         # the harness's UI allocator (FatFsRig)  # addr-ok: harness
 POOL_LEFT0 = 3405824                                  # stock's ext pool at startup (test_diag emu)
 BUF, CAP = 0x40000, 32 * 1056                         # the black box's buffer and capture block (m4_diag.c)

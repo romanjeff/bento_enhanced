@@ -52,6 +52,7 @@
 static_assert(sizeof(SaDrumStats) == 128 && sizeof(SaKnobs) == 32, "drum line layout");
 static_assert(SA_DSTATS + sizeof(SaDrumStats) <= 0x200u, "drum stats inside the M7 stats lines");
 static_assert(SA_DCELLS + DRUM_CELLS * DRUM_CELL_BYTES <= SA_DRUN && SA_DRUN + 512u <= 0x6000u, "drum layout");
+static_assert(SA_DRUMS_END == SA_DRUN + 512u && SA_DRUMS_END <= SYNTH_BYTES, "P5: the drums fit this base's synth area");
 static_assert(SA_DKTAB + SA_DKTAB_N * sizeof(SaKnobs) <= SA_DCELLS, "drum knob lines");
 static_assert(DRUM_CELLS == S_DRUM_POOL_N, "one cell per voice of stock's one-shot voice pool");
 

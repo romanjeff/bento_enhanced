@@ -44,7 +44,8 @@ REGION_SIZE = 0x2400 + 64 if NOTE0 else 9208
 # S6a: with the synth groups in the image (1.6.8; also in a BE_DISABLE=analog bisect) the one reservation takes the synth
 # area below the Region too: 32 KB more, and only while the pool keeps 1 MB (typed here, not read from synth_shared.h).
 SYNTH = "analog" not in json.loads((Path(sys.argv[2]) / "manifest.json").read_text()).get("omitted", [])
-SYNTH_BYTES, SYNTH_MARGIN = 0x8000, 0x100000
+SYNTH_BYTES = 0x1000 if S.module == "stock_171" else 0x8000   # P5: 4 KB on 1.7.1 (typed)
+SYNTH_MARGIN = 0x100000
 TOTAL = 0x4000 + (SYNTH_BYTES if SYNTH else 0)
 SA = REGION - SYNTH_BYTES                                       # the synth area (synth_shared.h)
 SCAN_HI = D2 + 0xF60
@@ -318,15 +319,48 @@ class RegionReservation(unittest.TestCase):
             self.skipTest("no synth groups in this image (1.6.1): the v3.70 reservation")
         self.u.mem_write(SA, bytes([0xA5]) * SYNTH_BYTES)
         self.touch()
-        self.assertEqual(self.state(), self.reserved(), "one drop of 48 KB")
-        self.assertEqual(self.synth_head(), (0x37534542, 1, 2, 0xC000, 1), "M7 header: magic, generation 1, layout 2, total, boot 1")
+        self.assertEqual(self.state(), self.reserved(), "one drop: Region + synth area (48 KB; 20 KB on 1.7.1)")
+        self.assertEqual(self.synth_head(), (0x37534542, 1, 2, TOTAL, 1), "M7 header: magic, generation 1, layout 2, total, boot 1")
         self.assertEqual(self.take_word(), 0xA5 << 24 | 1, "SYNTH_TAKE: both taken, no Region-only take")
         b = bytes(self.u.mem_read(SA, 0x800))
         self.assertEqual(b[0x14:0x20] + b[0x40:0x200] + b[0x400:0x800], bytes(0xC + 0x1C0 + 0x400), "the M7's lines zeroed")
         # BE4.47 R1: the whole area starts over at the take, the M4's lines and the drums' too (v4.46 left them as SDRAM
         # held them, and moved the generation from the old header)
         self.assertEqual(b[0x20:0x40] + b[0x200:0x400], bytes(0x220), "the M4's lines zeroed too")
-        self.assertEqual(bytes(self.u.mem_read(SA + 0x800, 0x7800)), bytes(0x7800), "and the rest of the area")
+        self.assertEqual(bytes(self.u.mem_read(SA + 0x800, SYNTH_BYTES - 0x800)), bytes(SYNTH_BYTES - 0x800), "and the rest of the area")
+
+    def test_the_take_writes_only_the_region_and_this_bases_area(self):
+        """P5 (5.05): the area is per base (32 KB on 1.6.x, 4 KB on 1.7.1, typed). A write watch over the boot take (the
+        reservation, the Region's and the area's zeroing, the header stamp, the cache cleans) sees no write, and no cache
+        line operation, in SDRAM outside [SA, SA + SYNTH_BYTES) and the Region; the old 1.6.x area's bytes below SA (1.7.1:
+        28 KB given back to stock's pool) keep what they held, and the pool drops exactly Region + area."""
+        if not SYNTH:
+            self.skipTest("no synth groups in this image (1.6.1): the v3.70 reservation")
+        self.assertEqual((SA, SA + SYNTH_BYTES, TOTAL), (REGION - SYNTH_BYTES, REGION, 0x4000 + SYNTH_BYTES))
+        self.assertEqual(SYNTH_BYTES, 0x1000 if S.module == "stock_171" else 0x8000, "the area's size on this base")
+        low = REGION - 0x8000                                       # the 1.6.x area's start: 1.7.1 keeps [low, SA) stock's
+        self.u.mem_write(REGION & ~0xFFFF, bytes([0x5A]) * (low - (REGION & ~0xFFFF)))
+        self.u.mem_write(low, bytes([0xA5]) * (POOL_END - low))
+        bad, ops = [], []
+        def w(uc, k, a, n, v, _):
+            v &= 0xFFFFFFFF
+            if a in (0xE000EF5C, 0xE000EF68, 0xE000EF70) and 0xC0000000 <= v < 0xD0000000:   # DCIMVAC / DCCMVAC / DCCIMVAC
+                ops.append(v)
+                if not (SA <= v < REGION + 0x4000):
+                    bad.append(("cache op", hex(a), hex(v)))
+            elif 0xC0000000 <= a < 0xD0000000 and not (SA <= a and a + n <= POOL_END):
+                bad.append(("write", hex(a), n))
+        h = self.u.hook_add(UC_HOOK_MEM_WRITE, w); self.u.ctl_flush_tb()
+        self.touch()
+        self.u.hook_del(h)
+        self.assertEqual(bad, [], "nothing outside the Region and this base's area")
+        self.assertEqual(self.state(), self.reserved(), "one drop: Region + this base's area")
+        self.assertEqual(LEFT0 - r32(self.u, LEFT), TOTAL)
+        self.assertEqual(bytes(self.u.mem_read(SA + 0x20, SYNTH_BYTES - 0x20)), bytes(SYNTH_BYTES - 0x20), "the area zeroed")
+        self.assertEqual(bytes(self.u.mem_read(low, SA - low)), bytes([0xA5]) * (SA - low),
+                         "below the area: untouched (1.7.1: the freed 28 KB; 1.6.x: empty range)")
+        self.assertEqual(sorted({v & ~31 for v in ops if SA <= v < REGION}), list(range(SA, REGION, 32)),
+                         "every line of the area cleaned / invalidated, no other")
 
     def test_a_second_take_starts_the_area_over(self):
         """BE4.47: every reset is a system reset, so a take is a boot's; were the pool restored anyway, the area starts over
@@ -351,7 +385,7 @@ class RegionReservation(unittest.TestCase):
             with self.subTest(left=hex(left)):
                 v = Voices(); u = v.u
                 pool(u, left)
-                u.mem_write(SA, struct.pack("<5I", 0x37534542, 9, 2, 0xC000, 1))   # a header a previous take left
+                u.mem_write(SA, struct.pack("<5I", 0x37534542, 9, 2, TOTAL, 1))   # a header a previous take left
                 call(u, SYM7["curve_emit"], 1, 0, 0, 128)
                 self.assertEqual(r32(u, LEFT), left - (TOTAL if taken else 0x4000))
                 self.assertEqual(r32(u, SA), 0x37534542 if taken else 0, "a live header only when taken (else cleared: free memory)")
@@ -363,14 +397,15 @@ class RegionReservation(unittest.TestCase):
                 self.assertEqual(r32(u, LEFT), left - (TOTAL if taken else 0x4000), "no second drop on the next call")
 
     def test_region_only_below_the_header_leaves_stocks_memory_alone(self):
-        """Less than the whole 48 KB free: the header's address may be stock's, so it is not written."""
+        """Less than the whole reservation (TOTAL: 48 KB, 20 KB on 1.7.1) free: the header's address may be stock's, so it
+        is not written."""
         if not SYNTH:
             self.skipTest("no synth groups in this image")
         v = Voices(); u = v.u
-        pool(u, 0x6000)
+        pool(u, TOTAL - 0x800)                     # the Region fits, the synth area does not (1.6.x was 0x6000)
         u.mem_write(SA, b"STOCK!!!")
         call(u, SYM7["curve_emit"], 1, 0, 0, 128)
-        self.assertEqual((r32(u, LEFT), r32(u, REGION)), (0x2000, 0x36424D31))
+        self.assertEqual((r32(u, LEFT), r32(u, REGION)), (TOTAL - 0x800 - 0x4000, 0x36424D31))
         self.assertEqual(bytes(u.mem_read(SA, 8)), b"STOCK!!!")
 
     def test_the_header_names_this_boot(self):
@@ -380,9 +415,9 @@ class RegionReservation(unittest.TestCase):
         if not SYNTH:
             self.skipTest("no synth groups in this image")
         self.touch()
-        self.assertEqual(self.synth_head()[1:], (1, 2, 0xC000, 1), "the take (generation 1), stamped for boot 1")
+        self.assertEqual(self.synth_head()[1:], (1, 2, TOTAL, 1), "the take (generation 1), stamped for boot 1")
         self.new_gen(); self.touch()
-        self.assertEqual(self.synth_head()[1:], (1, 2, 0xC000, 1), "still boot 1: the M4's boot_gen() reads 1 as well")
+        self.assertEqual(self.synth_head()[1:], (1, 2, TOTAL, 1), "still boot 1: the M4's boot_gen() reads 1 as well")
 
 
     def test_the_check_costs_two_reads_of_one_line_on_the_fast_path(self):

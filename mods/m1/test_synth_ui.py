@@ -100,7 +100,9 @@ ROW_BOX, PENDING = 0x38, VIEW.get("PENDING")  # the widgets' container (view + R
                                    # deltas (+PENDING + 4 slot): its class's slot 0, from stock's view tick, hands each to the
                                    # widget's input (accumulate, map to the key's value, post 0xCF)
 # the synth area and the diag slice (synth_shared.h / diag_shared.h, typed independently)
-SA = S.EXT_POOL_END - 0xC000 if BUILT else 0                   # SYNTH_AREA: EXT_POOL_END - (0x4000 + 0x8000)
+SYNTH_BYTES = 0x1000 if S.module == "stock_171" else 0x8000   # P5: synth_shared.h SYNTH_BYTES per base (typed): 4 KB on 1.7.1
+SYNTH_TOTAL = 0x4000 + SYNTH_BYTES                              # the header's total (m4_synth.c ready compares it)
+SA = S.EXT_POOL_END - SYNTH_TOTAL if BUILT else 0               # SYNTH_AREA: EXT_POOL_END - (0x4000 + SYNTH_BYTES)
 CFG, D0L, TAKE = S.D2_SLICE + 0x1E0, S.D2_SLICE + 0xFE0, S.D2_SLICE + 0x1D8
 M7_MAGIC, DIAG_MAGIC = 0x37534542, 0x31474144
 MD = Cs(CS_ARCH_ARM, CS_MODE_THUMB | CS_MODE_MCLASS)
@@ -198,7 +200,7 @@ class Rig:
     def take(self, gen=1, boot=1):
         """The M7 took the synth area: its header, stamped for M4 boot `boot`, and (BE4.47) its take word in the slice,
         which the M4 needs before it trusts the header (m4_synth.c ready)."""
-        self.u.mem_write(SA, struct.pack("<5I", M7_MAGIC, gen, 2, 0xC000, boot))
+        self.u.mem_write(SA, struct.pack("<5I", M7_MAGIC, gen, 2, SYNTH_TOTAL, boot))
         self.w32(TAKE, 0xA5 << 24 | 1)
     def call(self, fn, *args, count=80_000_000):
         try:
@@ -1384,7 +1386,7 @@ class BlackBox(unittest.TestCase):
         """BE4.47 R1: the generation and boot numbers are 1 on every boot, so a header the last run left in SDRAM matches
         them; without this boot's take word (zeroed at every reset) the M4 neither trusts it nor writes the area."""
         r = Rig(types=(1, 0), area=False)
-        r.u.mem_write(SA, struct.pack("<5I", M7_MAGIC, 1, 2, 0xC000, 1))   # stamped "for this boot", by the last run
+        r.u.mem_write(SA, struct.pack("<5I", M7_MAGIC, 1, 2, SYNTH_TOTAL, 1))   # stamped "for this boot", by the last run
         self.assertIn("ANALOG area not taken", r.black_box())
         r.w32(TAKE, 0xA5 << 24 | 1)
         self.assertIn("ANALOG gen=1", r.black_box(), "with the take word: ready")

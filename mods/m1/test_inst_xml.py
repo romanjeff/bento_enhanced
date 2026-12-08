@@ -38,7 +38,8 @@ STRS = 0x20010000                       # harness strings and the object's vtabl
 DOC = 0xC0000000                        # the document object  # addr-ok: harness
 OBJ = 0xC0300000                        # the instrument object  # addr-ok: harness
 HEAP = 0xC1000000                       # harness heap for the registry builder's allocations  # addr-ok: harness
-SA = S.REGION - 0x8000 if HAVE else 0   # the synth area (synth_shared.h, typed here)
+SYNTH_BYTES = 0x1000 if S.module == "stock_171" else 0x8000   # P5: synth_shared.h SYNTH_BYTES per base (typed): 4 KB on 1.7.1
+SA = S.REGION - SYNTH_BYTES if HAVE else 0   # the synth area (synth_shared.h, typed here)
 HANDLE = 0x5150
 OURS = ["bento_analog", "bento_analog_sync", "bento_analog_glide", "bento_drum_engine"] + [f"bento_drum_k{i}" for i in range(1, 8)]
 
@@ -55,7 +56,7 @@ class Rig:
         self.blocks = set()
         u.hook_add(UC_HOOK_BLOCK, lambda uc, a, sz, _: self.blocks.add(a) if 0x08100000 <= a < S.APPEND_FROM else None)
         self.w32(S.D2_SLICE + 0x1E0, 0x31474144); self.w32(S.D2_SLICE + 0x1E0 + 12, 1)   # CFG: our boot generation 1
-        u.mem_write(SA, struct.pack("<5I", 0x37534542, 1, 2, 0xC000, 1))                  # the M7 took the area (gen 1)
+        u.mem_write(SA, struct.pack("<5I", 0x37534542, 1, 2, 0x4000 + SYNTH_BYTES, 1))                  # the M7 took the area (gen 1)
         self.w32(S.OBJ_HANDLE_CTR, HANDLE + 1)    # stock's handle counter: HANDLE is an object of this boot (H1)
         u.mem_write(STRS, b"instrument\0")
         # the object: vtable[0] = type getter (movs r0, #0x12; bx lr), no properties, its handle at +0x10

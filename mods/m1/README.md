@@ -205,8 +205,8 @@ constructors, unwind data and undefined symbols, `check_dsp_assumptions` the win
 after BE4.10's image end (menu, page keys, value reads through CONTEXT_GET, encoder edits at the synth view, pane
 texts, a CPU indicator in WT1's label from the synth view's tick, XML save / load). Which tracks are Analog lives in
 the M4's own table in our slice (AN4, `AN4_SLICE`, taken from the canary's end), so a project load works before the
-M7 is up; the M7 reads a published copy in the synth area (`synth_shared.h`): 32 KB below the Region, taken in the
-same reservation (48 KB, m7_polyat.c; the Region alone when the pool keeps less than 1 MB) from the first audio block
+M7 is up; the M7 reads a published copy in the synth area (`synth_shared.h`): 32 KB below the Region (4 KB on 1.7.1
+since 5.05), taken in the same reservation (48 KB; 20 KB on 1.7.1; m7_polyat.c; the Region alone when the pool keeps less than 1 MB) from the first audio block
 after the M4's config line (h_consume), with a handshake (the M4 writes nothing there before the M7 header is stamped
 for its boot). Any stock instrument action on an Analog track ends it. BE4.22 follows stock's object lifecycle
 instead of BE4.21's sweep and swap watch: the M4's one object constructor drops every entry from an earlier boot before
@@ -332,7 +332,7 @@ Tool gotchas it guards against:
 | HOLD, CTRL, STEP, M4_POLY | `0x081BE000..0x081C5500` | | unchanged by BE4.30 (M4_LIMIT and every block after it keep their address) |
 | SYNTH_UI | `0x081C5500..` | sized at link time | entry table and wrappers (158 B of 0x100), then `m4_synth.c` (11,824 B in BE4.31, 6,761 B in BE4.30: the drum page added 5,063 B); the image may grow to `0x18D334` (`0x081CD334`): 20,156 B left in BE4.31 (image end `0x081C8478`) |
 
-The synth area (32 KB of SDRAM below the Region, `0xC5FF4000`) is described in `synth_shared.h` and in
+The synth area (32 KB of SDRAM below the Region, `0xC5FF4000`, on 1.6.x; 4 KB, `0xC5FFB000`, on 1.7.1 since 5.05) is described in `synth_shared.h` and in
 `docs/plan-synths-168.md` section 4.
 
 ### On 1.7.1 (P0, 5.00: core + black box + trace; P3, 5.03: + step; P4, 5.04: + analog)
