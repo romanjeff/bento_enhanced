@@ -10,7 +10,7 @@
     "bento1.bin": "565ae12695299089b9fadf97dc0a43d63b9f583ed4db52c6d7978a685d7d1576",
     "bento2.bin": "8100906327093463fb58f531ee28583423a9881ea3a7d5b77874a7700735e99d"
    },
-   "default": null
+   "default": "5.05"
   },
   {
    "base": "1.6.8",
@@ -41,8 +41,7 @@
    "file": "v5.05.json",
    "base": "1.7.1",
    "output_sha256": "9c75f51bfbca4315628403605e0a1255c1f94ef3f1dbfd11efdb13319ec8d694",
-   "device_tested": false,
-   "test_build": true
+   "device_tested": true
   },
   {
    "version": "4.47",

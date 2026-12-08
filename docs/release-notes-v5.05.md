@@ -1,10 +1,8 @@
 # bento_enhanced v5.05 (stock 1.7.1): the standard build
 
 <!-- release-status -->
-**Status: TEST BUILD.** Published before its device check: the 5.05 image has not been booted on hardware yet. 5.04,
-which differs from it only in one memory reservation (below), was tested on hardware. Until 5.05 passes, it is not
-on the web patcher (the site leads with stock 1.7.1 only once it has a build tested on hardware); to test it, build
-it yourself (`BUILDING.md`).
+**Status: tested on hardware:** it passed its device checklist (`docs/checklist-v5.05.txt`) on the author's Bento,
+2026-12-08. The web patcher offers 5.05 as the default for stock 1.7.1.
 <!-- /release-status -->
 
 5.05 is bento_enhanced on **stock Bento 1.7.1**, 1010music's current firmware. It is now the standard

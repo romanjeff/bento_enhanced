@@ -96,12 +96,13 @@ BE4.46, in both steps (power off with USB unplugged; if it still loops, stock on
 install BE4.47. Edit or drop it by hand. (The site lists v4.47 only on 1.6.8; v4.46 is not listed.)
 
 v4.47 went this way: published as a test build, device-tested (2026-11-18), then re-exported without the flag. 5.05
-goes the same way, with one difference: 1.7.1 is the recommended base, so while 5.05 is its only release (default
-`null`) the tree is **not deployable** (the deploy guard refuses it), and it was never on the site in that state. Once
-5.05 passes its device checklist (`docs/checklist-v5.05.txt`) on the author's Bento, the commit "Mark 5.05
-device-tested (Jeff's device boot)" sets `device_tested: true` in `release_hashes.json` and re-exports it without the
-flag: 1.7.1's default becomes 5.05 and the tree is deployable. If the check fails, drop that commit and deploy
-nothing from this branch: a build known to fail is not a test build. To ship the rest without it, remove 5.05 from
+went nearly the same way: committed as a test build of stock 1.7.1 (that base's default `null`), and, after it passed
+its device checklist (`docs/checklist-v5.05.txt`) on the author's Bento (2026-12-08), marked `device_tested: true` in
+`release_hashes.json` and re-exported without the flag, which made it 1.7.1's default. The difference: 1.7.1 is the
+recommended base, so the test-build state was **not deployable** (the deploy guard refuses a recommended base without
+a tested default) and was never on the site. A future test build of the recommended base works the same way. If a
+test build's check fails, drop the commit that marks it tested and deploy nothing from that state: a build known to
+fail is not a test build. To ship the rest without it, remove 5.05 from
 `index.json` and `release_hashes.json` "releases" (keep its hash in `known_sha256` for the "already modded"
 message), make 1.6.8 the recommended (current) base again and reword step 0 of `web/index.html` (its projects
 note is about 1.7.1), then run every check again.

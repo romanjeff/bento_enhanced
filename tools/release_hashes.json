@@ -57,7 +57,7 @@
     "5.05": {
       "base": "1.7.1",
       "image_commit": "04763e6",
-      "device_tested": false,
+      "device_tested": true,
       "bento1.bin": "9c75f51bfbca4315628403605e0a1255c1f94ef3f1dbfd11efdb13319ec8d694"
     }
   }

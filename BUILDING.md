@@ -138,14 +138,14 @@ kit: /mnt/c/bento-kit/bento_enhanced-v5.05
 built BE5.05 (bento_enhanced v5.05 on stock 1.7.1)
   01_TEST_FIRMWARE/bento1.bin sha256 9c75f51bfbca4315628403605e0a1255c1f94ef3f1dbfd11efdb13319ec8d694
   reference      sha256 9c75f51bfbca4315628403605e0a1255c1f94ef3f1dbfd11efdb13319ec8d694
-  MATCH: byte for byte the published reference image (NOT yet tested on hardware: DEVICE_CHECKLIST.txt is that test).
+  MATCH: byte for byte the image the author tested on hardware.
 ```
 
 <!-- release-status -->
-5.05 is a test build until its device check, so its MATCH line says "NOT yet tested on hardware". Once it passes,
-the line reads "MATCH: byte for byte the image the author tested on hardware." (as v4.47's does).
+(This is the line for 5.05, tested on hardware. v4.47 prints its own hash, below, with the same MATCH
+wording.)
 <!-- /release-status -->
-(v4.47 prints `538cf2187c439bb0e9db7091314bb9660febd2ded6b39bda0ec1cf890ddaf294` and the same MATCH wording.)
+(v4.47 prints `538cf2187c439bb0e9db7091314bb9660febd2ded6b39bda0ec1cf890ddaf294`.)
 
 **MATCH** means your file is identical, bit for bit, to the published image (for a release tested on hardware: the
 image tested on a real Bento). On a

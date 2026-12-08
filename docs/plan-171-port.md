@@ -775,8 +775,9 @@ makes 5.05 on stock 1.7.1 the recommended build and keeps v4.47 on stock 1.6.8 a
 `bases`, make_kit picks the base from `bento1.bin`, the exporter takes each release's own base and checks the other
 base's stock too, index.json format 2 with a default per base, the page leads with "update to stock 1.7.1, then
 patch". Docs: `docs/release-notes-v5.05.md`, `docs/checklist-v5.05.txt`, `docs/web-patcher.md` "Several bases".
-5.05 is a labelled test build until the commit "Mark 5.05 device-tested (Jeff's device boot)". In that state the
-branch is not deployable: the deploy guard requires the recommended base (1.7.1) to have a device-tested default.
+5.05 was a labelled test build until the commit "Mark 5.05 device-tested (Jeff's device boot)" (that state is not
+deployable: the deploy guard requires the recommended base, 1.7.1, to have a device-tested default).
+Device (2026-12-08): 5.05 passed docs/checklist-v5.05.txt on Jeff's Bento; 1.7.1's default is 5.05.
 
 ## Plugins
 Prototypes (SDK work copy `bento_mods\plugin SDK\work\`, all pass `mpsdk test`/`build`, each independently reviewed;

@@ -3,7 +3,7 @@
 Status as of 2026-12-08. **Standard build: v5.05 on stock Bento 1.7.1** (1010music's current firmware, with its plugin
 SDK and USB audio); release notes: [`docs/release-notes-v5.05.md`](docs/release-notes-v5.05.md).
 <!-- release-status -->
-5.05 is a test build until its device check (5.04, one memory reservation apart, was tested on hardware).
+5.05 is tested on hardware (2026-12-08), as were 5.03 and 5.04.
 <!-- /release-status -->
 **Previous line: v4.47 on stock 1.6.8** (tested on hardware), still offered; up to v3.40 the builds sat on stock 1.6.1.
 Our builds patch your own copy of the official firmware; nothing here ever touches the bootloader.

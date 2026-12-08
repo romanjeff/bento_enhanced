@@ -8,8 +8,7 @@ Community firmware mods and reverse-engineering research for the [1010music Bent
 
 **Standard build: v5.05** (`BE5.05` on the boot screen), built on **stock Bento 1.7.1**, 1010music's current firmware.
 <!-- release-status -->
-It is a **test build** until its device check: 5.04, which differs from it only in one memory reservation, was
-tested on hardware.
+It is tested on hardware.
 <!-- /release-status -->
 Update your Bento to stock 1.7.1 from 1010music (the official way), then patch it to 5.05:
 
