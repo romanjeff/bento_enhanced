@@ -804,15 +804,20 @@ def registry(img, s):
         uc.reg_write(UC_ARM_REG_R0, p); uc.reg_write(UC_ARM_REG_PC, uc.reg_read(UC_ARM_REG_LR))
     u.hook_add(UC_HOOK_CODE, malloc, begin=s.UI_BUMP_ALLOC, end=s.UI_BUMP_ALLOC)   # = M4_MALLOC on every base
     u.reg_write(UC_ARM_REG_SP, 0x2001F000); u.reg_write(UC_ARM_REG_LR, sent | 1); u.reg_write(UC_ARM_REG_R0, 0x24070000)
-    u.emu_start(s.REG_BUILD | 1, sent, count=20_000_000)
-    r = struct.unpack("<I", u.mem_read(s.REGISTRY, 4))[0]
-    out = {}
-    for k in range(s.REG_KEYS):
-        e = bytes(u.mem_read(r + k * 32, 32))
-        key, typ = struct.unpack_from("<HB", e)
-        if key:
-            title = bytes(u.mem_read(struct.unpack_from("<I", e, 4)[0], 48)).split(b"\0")[0].decode("latin1")
-            out[k] = (key, title, typ, struct.unpack_from("<I", e, 12)[0])
+    from unicorn import UcError
+    try:                                       # P4 review: a wrong REGISTRY / REG_BUILD refuses by name, not a traceback
+        u.emu_start(s.REG_BUILD | 1, sent, count=20_000_000)
+        r = struct.unpack("<I", u.mem_read(s.REGISTRY, 4))[0]
+        out = {}
+        for k in range(s.REG_KEYS):
+            e = bytes(u.mem_read(r + k * 32, 32))
+            key, typ = struct.unpack_from("<HB", e)
+            if key:
+                title = bytes(u.mem_read(struct.unpack_from("<I", e, 4)[0], 48)).split(b"\0")[0].decode("latin1")
+                out[k] = (key, title, typ, struct.unpack_from("<I", e, 12)[0])
+    except UcError as x:
+        raise Refused(f"step witness ({s.label}): stock's registry builder REG_BUILD {s.REG_BUILD:#x} / REGISTRY "
+                      f"{s.REGISTRY:#x} did not run in emulation ({x} at pc {u.reg_read(UC_ARM_REG_PC):#x})")
     return out
 
 

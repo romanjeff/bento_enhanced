@@ -18,8 +18,10 @@ import struct
 import step_witness as sw
 from step_witness import Refused, BASE
 
-# Table names derive() reads (build.py adds them to GROUP_NAMES["analog"]).
-READS = ("WT_OSC_RENDER", "WT_KERNEL", "WT_NOTE_START", "WT_OSC_PROPERTY", "WT_OSC_CONNECT", "WT_VOICE_ALLOC", "WT_VOICE_OSC1",
+# Table names derive() reads (build.py adds them to GROUP_NAMES["analog"]): the anchors it starts from, the names it
+# measures (MEASURED: check() refuses unless derive() returned exactly these, so a witness that is lost or skipped refuses
+# the build instead of shipping the table's value unchecked; P4 review) and our keys (checked absent from stock's registry).
+ANCHORS = ("WT_OSC_RENDER", "WT_KERNEL", "WT_NOTE_START", "WT_OSC_PROPERTY", "WT_OSC_CONNECT", "WT_VOICE_ALLOC", "WT_VOICE_OSC1",
          "WT_OSC_VT_SLOT", "SUB_VT_SLOT", "SUB_RENDER", "PARAM_VALUE", "LEVEL_CURVE", "SMOOTH_SET", "SMOOTH_APPLY", "MIX_INTO",
          "SCRATCH_PTR", "SCRATCH_SIZE", "BUF_FRAMES", "NOTE_OCT", "OCT_RATIO", "FMENV_IDX_TBH", "FMENV_SUB_TBH",
          "PROP_TEMPLATE", "PROP_TEMPLATE_CMP_A", "PROP_TEMPLATE_CMP_B", "PROP_TEMPLATE_LAST", "PROP_TEMPLATE_LIT_A",
@@ -28,9 +30,8 @@ READS = ("WT_OSC_RENDER", "WT_KERNEL", "WT_NOTE_START", "WT_OSC_PROPERTY", "WT_O
          "SLOT_TITLE", "CONTEXT_GET", "BROWSE_POST_SITE", "UI_POST", "OBJ_TYPE", "VALUE_TEXT_1", "VALUE_TEXT_2", "VALUE_TEXT_3",
          "ENC_POS_SET", "WT_PANE_PAINT", "WT_PANE_PAINT_SLOT", "GFX_FILL", "WIDGET_PAINT_KIDS", "MX_SRC_VALID", "MX_SRC_NAME",
          "MX_WT_ROWS_SITE", "MX_WT_ROWS", "MX_WT_SRC_LIT", "PR_LANE_TOGGLE", "NODE_CLONE", "OBJ_HANDLE_CTR",
-         "UI_BUMP_ALLOC", "REG_BUILD", "REGISTRY", "REG_KEYS", "EV_ENCODER",
-         # the names it measures
-         "OSC_KERNEL", "OSC_DETUNE_MILLI", "OSC_OCTAVES", "OSC_PITCH_PARAM", "OSC_NOTE", "OSC_POSITION_PARAM",
+         "UI_BUMP_ALLOC", "REG_BUILD", "REGISTRY", "REG_KEYS", "EV_ENCODER", "MODEL_CHILD_EDIT", "SET_PROPERTY", "LOAD_RING")
+MEASURED = ("OSC_KERNEL", "OSC_DETUNE_MILLI", "OSC_OCTAVES", "OSC_PITCH_PARAM", "OSC_NOTE", "OSC_POSITION_PARAM",
          "OSC_LEVEL_PARAM", "OSC_SMOOTH", "OSC_MOVING", "OSC_RATE_DIV", "OSC_POSITION", "OSC_RATE", "OSC_RESET_FLAG",
          "OSC_KFRAC", "OSC_KIDX", "OSC_KLEN", "PARAM_ORDER", "PARAM_COUNT", "PARAM_CACHE", "SUB_DETUNE", "SUB_FINE_MILLI",
          "SUB_NOTE", "SUB_PITCH_PARAM", "SUB_OCT_DIV", "SUB_PW_PARAM", "SUB_CORE", "VOICE_WT1", "VOICE_WT2", "VOICE_SUB",
@@ -40,11 +41,13 @@ READS = ("WT_OSC_RENDER", "WT_KERNEL", "WT_NOTE_START", "WT_OSC_PROPERTY", "WT_O
          "SYNTH_SLOT_STRIDE", "SLOT_HANDLE", "SLOT_STEP", "SLOT_STEP_LAST", "SLOT_KEY", "SLOT_CUR", "SLOT_VALUE",
          "STEP_INDEX", "WIDGET_PARENT", "WIDGET_HIDDEN", "EV_ROW_REFRESH", "EV_SYN_BUILD", "EV_ROW_SHOW", "EV_SEL_OSC",
          "EV_WT_BROWSE", "EV_MX_ROUTE", "MXV_TYPE", "MXV_SRC_N", "MXV_SRC_LIST", "TYPE_WAVETABLE", "NODE_CHILDREN",
-         "NODE_CHILD_N", "NODE_CHILD_CAP", "OBJ_HANDLE", "TYPE_WT_OSC", "KEY_OSC_TYPE", "KEY_OSC_SHAPE", "KEY_OSC_SYNC",
-         "KEY_OSC_GLIDE", "KEY_OSC_SUBFM", "KEY_OSC_FM12", "KEY_OSC_FMATK", "KEY_OSC_FMDEC")
-
+         "NODE_CHILD_N", "NODE_CHILD_CAP", "OBJ_HANDLE", "TYPE_WT_OSC",
+            # P4 review: values the image uses that had only a reviewer's record (literal count, expected_values) behind them
+            "ENGINE_PTR", "GFX_FRAME", "M4_TICK_MS", "LOAD_RING_IDX", "LOAD_RING_VALUES", "LOAD_RING_START")
 OUR_KEYS = ("KEY_OSC_TYPE", "KEY_OSC_SHAPE", "KEY_OSC_SYNC", "KEY_OSC_GLIDE", "KEY_OSC_SUBFM", "KEY_OSC_FM12",
             "KEY_OSC_FMATK", "KEY_OSC_FMDEC")
+READS = ANCHORS + MEASURED + OUR_KEYS
+M4_VECTORS = 0x08100000              # the M4 image half's vector table (build.AUX_END; build.py reads its sp word there too)
 NUM = r"(#-?0x[0-9a-f]+|#-?\d+)"
 
 
@@ -611,6 +614,66 @@ def derive(img, s, here):
     if {3, 0xC4, 0xC9, s.KEY_FILENAME} - t6 or any(getattr(s, k_) in t6 for k_ in OUR_KEYS):
         c.fail(f"the template's type-6 run {sorted(t6)} is not the Wavetable oscillator's (or holds one of our keys)")
     put("TYPE_WT_OSC", 6, "the template's Wavetable oscillator run")
+
+    # ---- P4 review: four values that only a reviewer's record guarded (a literal count or expected_values can be
+    # regenerated together with a wrong value; these read the value from the code that uses it)
+    # ENGINE_PTR: every "ldr r0, =X; ldr r0, [r0]; bl" in MODEL_CHILD_EDIT (its SET_PROPERTY call is the call m4_synth.c
+    # resend() makes, with the same arguments; its ENGINE_PROPERTY calls load the same pointer)
+    me, eng, sp_call = c.body(s.MODEL_CHILD_EDIT, 0x200), set(), False
+    for j in range(2, len(me)):
+        if me[j].mnemonic == "bl" and c.txt(me[j - 1]) == "ldr r0, [r0]" and c.txt(me[j - 2]).startswith("ldr r0, [pc"):
+            eng.add(c.lit(me[j - 2]))
+            sp_call |= c.bl_target(me[j]) == s.SET_PROPERTY
+    if len(eng) != 1 or not sp_call:
+        c.fail(f"MODEL_CHILD_EDIT's engine calls (ldr r0, =X; ldr r0, [r0]; bl, one of them SET_PROPERTY) load {eng}")
+    put("ENGINE_PTR", eng.pop(), "MODEL_CHILD_EDIT's SET_PROPERTY call")
+    # GFX_FRAME: the pane paint's frame call right after its press fill (bl GFX_FILL; ..; ldrb r1, [pane, #colour];
+    # add.w r0, pane, #4 (the rect m4_synth.c passes too); bl GFX_FRAME)
+    fills = [i.address for i in c.ins(s.WT_PANE_PAINT, 0x240) if i.mnemonic == "bl" and c.bl_target(i) == s.GFX_FILL]
+    if len(fills) != 1:
+        c.fail(f"WT_PANE_PAINT calls GFX_FILL {len(fills)} times (expected its one press fill)")
+    got, _ = c.run(fills[0], 0x20, [("bl", s.GFX_FILL), (r"ldr r2, \[r5, #4\]", None), (r"ldrb\.w r1, \[r8, " + NUM + r"\]", None),
+                                           (r"add\.w r0, r8, #4", None), (r"bl (#0x[0-9a-f]+)", "frame")], "WT_PANE_PAINT's frame")
+    put("GFX_FRAME", got["frame"], "WT_PANE_PAINT's frame call")
+    # M4_TICK_MS: the M4 SysTick handler's HAL_IncTick (ldr r2, =tick; ldr r1, [r2]; ldr r3, =freq; ldrb r3, [r3];
+    # add r3, r1; str r3, [r2]; bx lr)
+    st = c.word(M4_VECTORS + 0x3C) & ~1
+    ticks = set()
+    for i in c.ins(st, 0x10):
+        if i.mnemonic == "bl":
+            b = c.ins(c.bl_target(i), 14)
+            if [c.txt(x).split(", [pc")[0] for x in b[:7]] == ["ldr r2", "ldr r1, [r2]", "ldr r3", "ldrb r3, [r3]",
+                                                                "add r3, r1", "str r3, [r2]", "bx lr"]:
+                ticks.add(c.lit(b[0]))
+        if c.txt(i).startswith("pop"):
+            break
+    if len(ticks) != 1:
+        c.fail(f"the M4 SysTick handler {st:#x}: its HAL_IncTick store (tick += freq) gives {ticks}")
+    put("M4_TICK_MS", ticks.pop(), "the M4 SysTick handler's HAL_IncTick")
+    # LOAD_RING_*: the load ring's block update, called as (ring object + (LOAD_RING & 0xFFFF)) from the render scope
+    imm = s.LOAD_RING & 0xFFFF
+    enc = struct.pack("<HH", 0xF240 | ((imm >> 11) & 1) << 10 | imm >> 12, ((imm >> 8) & 7) << 12 | (imm & 0xFF))
+    sites = []
+    o = img.find(enc, 0, 0x080E0000 - BASE)
+    while o >= 0:
+        if not o & 1 and c.txt(c.ins(BASE + o, 4)[0]) == f"movw r0, #{imm:#x}":
+            sites.append(BASE + o)
+        o = img.find(enc, o + 2, 0x080E0000 - BASE)
+    ring = set()
+    for a_ in sites:
+        for i in c.ins(a_, 0x10):
+            if i.mnemonic == "bl":
+                ring.add(c.bl_target(i))
+                break
+    if len(ring) != 1:
+        c.fail(f"LOAD_RING: the calls after movw r0, #{imm:#x} (the ring object's offset) go to {ring}")
+    got, _ = c.run(ring.pop(), 0x90, [
+        (r"ldr\.w r1, \[r0, " + NUM + r"\]", "LOAD_RING_START"), (r"mov lr, r0", None), (r"str\.w r2, \[lr, " + NUM + r"\]", "LOAD_RING_START"),
+        (r"ldr\.w r3, \[lr, " + NUM + r"\]", "LOAD_RING_IDX"), (r"uxtb r2, r3", None), (r"adds r3, #1", None),
+        (r"add\.w r2, lr, r2, lsl #2", None), (r"vstr s13, \[r2, " + NUM + r"\]", "LOAD_RING_VALUES"),
+        (r"str\.w r3, \[lr, " + NUM + r"\]", "LOAD_RING_IDX")], "the load ring's block update")
+    for k_, v in got.items():
+        put(k_, v, "the load ring's block update")
     return out
 
 
@@ -618,6 +681,10 @@ def check(img, s, here, settings):
     """Refuse unless every table name derive() reads agrees with the table, and every stock constant the analog C keeps as
     a literal agrees with the sources. Returns the derived values (build.py uses the shim.* ones)."""
     d = derive(img, s, here)
+    names = {n for n in d if not n.startswith(("src.", "shim."))}
+    if names != set(MEASURED):
+        raise Refused(f"synth witness ({s.label}): derive() measured {sorted(names - set(MEASURED))} beyond MEASURED and "
+                      f"lost {sorted(set(MEASURED) - names)} (a witness that does not run leaves its value unchecked)")
     bad = []
     for n, v in sorted(d.items()):
         if n.startswith(("src.", "shim.")):

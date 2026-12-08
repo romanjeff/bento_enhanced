@@ -1,6 +1,7 @@
 /* P4 (1.7.1, docs/plan-171-port.md "P4 as built"): the DSP ELF in two regions. HOT = window A in flash bank 1 (M7_DSP +
  * build.DSP_TRAMP_BYTES .. M7_DSP_LIMIT, 30 KB): everything that runs per sample or every block on every voice. COLD = the
- * DSP_COLD block in the bank-2 append run: the event-rate and rare per-block functions, build.py's DSP_COLD_FUNCS, whose
+ * DSP_COLD block in the bank-2 append run: the event-rate and conditional per-block functions (P4 review: some run every
+ * block while their condition holds, e.g. wt_frame_dc while Position moves; bank 2 has bank 1's latency), build.py's DSP_COLD_FUNCS, whose
  * input sections build.py writes in place of the placeholder below (exact names: a KEEP for the entry points the
  * trampolines call, the static functions by their mangled section names). Cold code executes through the default map
  * like M7_CODE (bank 2; nothing of it runs before MPU_SETUP: every entry is a vtable slot or a message handler). The same

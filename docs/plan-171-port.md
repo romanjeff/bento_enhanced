@@ -568,7 +568,7 @@ Decisions and findings:
   trampolines and every per-sample / per-block function; `build.DSP_COLD_FUNCS` (an_prop, an_note, x2_connect / clear and
   their helpers, wt_prop / wt_feed / wt_init / wt_settle, seed, glide_coef, reshape_low, wt_frame_dc, area_ok) link to
   DSP_COLD in bank 2 (`dsp/dsp_split.ld`; 1.6.x keeps dsp.ld, so its link is unchanged). check_dsp_elf refuses a
-  `DSP_HOT_FUNCS` function in bank 2, an unlisted one there, or less than 1 KB of slack in window A. No DSP code runs before
+  `DSP_HOT_FUNCS` function in bank 2, an unlisted one there, or less than 1 KB of slack in window A. (Review: "cold" is event rate or a conditional per-block path; see "P4 review".) No DSP code runs before
   MPU_SETUP (every entry is a vtable slot). an_reshape stays hot; no 32 B kernel alignment (slack kept).
 - **plan() over-approximation (B7).** needs() now preprocesses each source with the omit_off groups' defines (as the build
   compiles them): analog on 1.7.1 needs no drum entry. No image byte changes; a 1.6.x manifest's `uses` loses 27 drum names.
@@ -582,7 +582,7 @@ Decisions and findings:
 Build `~/bento/out/m1-p4`: BE5.04, sha256 `191eaad5dbc191f595767fa2ecfe070bf3c684300e1baa03bf0046da4adf7e6c`, image 0x19CE14 B
 (ends 0x081DCE14, 12,420 B under the ceiling 0x081DFE98), 124 writes, reversal verified. DSP hot 28,692 B at 0x080D8A40
 (window A 1,452 B left), cold 4,372 B at 0x081DBD00; synth UI 17,178 B at 0x081D5900 (m4_synth.c, the 0x329-entry template,
-the 26-entry destination table; the SYNTH slot 0x6400 keeps 8,422 B). Suites (one full run_suites): 18 suites, 929 tests,
+the 26-entry destination table; the SYNTH slot 0x6400 keeps 8,422 B; review: 17,284 B used, 8,316 B left). Suites (one full run_suites): 18 suites, 929 tests,
 120 skipped, 0 failures (test-results-20261207-130118). `tools/test_build_identity.py`: all five 1.6.x images identical. The
 changed suites also pass on the 1.6.8 default build (8 suites, 543 tests).
 
@@ -612,7 +612,7 @@ block, one 128-frame block is 1,277,952 cycles):
 Combined (I): a 4-voice Analog FM chord at the heaviest steady cost is about 19..22 % of the block; each track with an insert
 plugin at its full budget adds 5 %; a 10-voice Wavetable track at that cost is 47..56 %. Stock times each plugin's process()
 alone, so our synth never trips a plugin's 4-block cutoff, but the sum can miss the audio deadline: the device checklist puts
-stock's PASS_TIMER / Plugins tab next to our ANALOG avg / peak line. Bank-2 cold code adds cycles only (event rate; I < 0.1 %).
+stock's PASS_TIMER / Plugins tab next to our ANALOG avg / peak line. Review: see "P4 review" for the chord-onset rows, the CPI caveat and the bank-2 wording (this line said "event rate; I < 0.1 %", which was inexact).
 
 Open after P4 (device):
 - Flash 5.04: an Analog patch on a Wavetable track (Type, Shape, Sync, Glide, Sub FM, FM 1>2, FM Atk / Dec on the encoders; the
@@ -621,11 +621,84 @@ Open after P4 (device):
   load a BE4.46 (1.6.8) project. Black box: `ANALOG` keys=1, `M7MEM ext left` about 2,224,384 B after the take, SYNTH_TAKE
   FULL, FMSTATS fm_skipped 0 (it rises if 1.7.1's render scope ever runs the oscillators at another 2N), the ANALOG avg / peak
   next to stock's PASS_TIMER with an insert plugin on the same track and a second one.
+- Review additions: a 10-note chord strike on a heavy Analog / WT-FM track with inserts (the onset rows), M7MEM
+  `ext left` before / after plugin inserts on several tracks (no plugin that 5.03 accepted refused), 1.7.1's CPI from the
+  ANALOG avg / peak against the emulated count. Kit: flash/bento_enhanced-v5.04/CHECKLIST.txt.
 - Not measured: 1.7.1's CLUT colours behind C_DIM 0xF3 (cosmetic), that 0x41 opens the WAV browser (B1' suppresses it by
   call, not id), INST_REPLACE on 1.7.1 (a test-only instrument replace check skips), the cross-base identity with the
   BE4.40 / BE4.44 reference sets (CrossBase covers X2Identity's cases against v4.46).
 - C literals still typed (each pinned by a sha or a witness, unchanged on both bases): the X3 wrapper's frame (PR_DEST_LIST_SHA),
   the palette ids, the registry descriptor layout (test_keys), the drum object's type byte +4 (drums only).
+
+### P4 review (2026-12-07: safety, tests (mutation) and CPU reviews; fixed in the commit after 99e8365; image unchanged)
+The image is byte-identical to the reviewed 5.04 (sha256 `191eaad5...`, M): every fix is a check, a test, a reported figure
+or wording. The five 1.6.x identity images are unchanged (M).
+- **Lost witness (tests, medium; real).** Mutant D (one `put()` deleted, SYNTH_SHOWN_ROW back at 1.6.8's 0x11D88) built and
+  passed. synth_witness.py now splits READS into ANCHORS / MEASURED / OUR_KEYS, and check() refuses unless derive() measured
+  exactly MEASURED (79 names on 1.6.8 and 1.7.1, M). SynthWitness asserts the exact set and refuses a dropped name
+  (SYNTH_SHOWN_ROW, ROOT_HANDLE, BUF_CAPACITY, ENGINE_PTR).
+- **Values only a reviewer's record guarded (tests, medium / low; real).** Now derived from stock's code on 1.6.8 and 1.7.1
+  (M; each mutant refused by name in SynthWitness.test_the_review_witnesses):
+  - ENGINE_PTR: every `ldr r0, =X; ldr r0, [r0]; bl` in MODEL_CHILD_EDIT, one of them SET_PROPERTY (0x3000FC50 / 0x3000F65C).
+  - GFX_FRAME: WT_PANE_PAINT's call after its one GFX_FILL, with `add.w r0, r8, #4` as ours (0x0816FFF6 / 0x08168D0A).
+  - M4_TICK_MS: the M4 SysTick vector's HAL_IncTick store (0x3002042C / 0x3001FE2C).
+  - LOAD_RING_IDX / _VALUES / _START: the ring's block update, reached from `movw r0, #(LOAD_RING & 0xFFFF)` (0x408 / 0x8 /
+    0x414). That also checks LOAD_RING's low half 0x51BC; its high half stays I.
+  test_synth_ui's rig now records SET_PROPERTY's r0: the Type-flip resend must pass the engine stock's own edit loads (the
+  slot read from MODEL_CHILD_EDIT's code, holding a marked object).
+- **Witness-only offsets (tests, low; real).** New tests catch each W mutant with the witness off (M: scratch mutant builds in
+  ~/bento/p4-fix; ENGINE_PTR at 1.6.8's value, SYNTH_SHOWN_ROW at 1.6.8's, ROOT_HANDLE + 4 and BUF_CAPACITY + 4 each fail
+  their test; the real build passes):
+  - test_synth_ui ValueTexts.test_row_1_shows_osc2s_text: row 1 shows OSC2's text through stock's bind.
+  - test_analog Oscillator.test_the_root_handle_stocks_own_setter_writes: the handle is written by the root vtable's slot 10,
+    not at the table's offset.
+  - test_analog Oscillator.test_a_scratch_buffer_stock_finds_too_small_is_not_written: the layout is checked against stock's
+    SCRATCH_SIZE. M: the BUF_CAPACITY + 4 mutant kept the output silent but wrote all n samples into a buffer of capacity
+    n / 2 (a memory overrun on the device), so the test checks that the buffer's data stays untouched.
+  STEP_INDEX and NODE_CHILD_CAP stay witness-only (UI loop bounds); the exact-set rule means their witness cannot be lost.
+- **DSP split checks (tests, low; real).** check_dsp_elf refuses a function in neither DSP_HOT_FUNCS nor DSP_COLD_FUNCS, and a
+  DSP_COLD_FUNCS name that did not land in the cold block. The nine helpers the compiler keeps out of line are now listed
+  hot, and `memcpy` is listed as `__aeabi_memcpy`. dsp_cold_sections also matches a name that is not KEPT by `.text.<name>`:
+  an extern "C" name listed cold used to match nothing, silently. PackedWindow tests both refusals and the section list.
+- **Registry emulation (tests, low; real).** step_witness.registry() turns a UcError into a named refusal. The NODE_CHILD_N
+  hang (seen only with the witness off) gets no instruction budget: the witness refuses that value first, and can no
+  longer be lost.
+- **Synth slot figure (safety, low; real).** synth_code_bytes counted the code, the template and the table, but not the
+  marker and alignment. The slot holds 17,284 B (M, now `end - SYNTH_CODE`), leaving 8,316 B before DSP_COLD (not 17,178 /
+  8,422). build.py always refused on the real end, so nothing could overflow.
+- **Downgrade to stock 1.7.1 (safety, low; already measured).** test_native_props
+  Project.test_stock_168_opens_it_as_a_plain_wavetable already runs the base's own reader (STOCK, so stock 1.7.1's on this
+  build) on this build's save. The project opens with stock's keys only, Position is kept, and stock's save has no bento_*
+  (M, passing in the 5.04 run). The review missed it because the name says 1.6.8. The new Downgrade test also checks that
+  stock's push sends none of our keys.
+- **Pool after plugin inserts (safety, low).** Device only. It is on the checklist: M7MEM "ext left" before and after
+  inserts, and a plugin that 5.03 accepted must not be refused.
+- **Bank-2 wording (safety + CPU, low; real, no code change).** Cold means event rate or a conditional per-block path:
+  - wt_frame_dc: every block while Position moves with a Wavetable OSC1 feeding B (700..703 instructions a block in W4 D4).
+  - seed: in mixed sync while WT1 feeds B.
+  - glide_coef: while gliding.
+  - reshape_low: with Shape in the LOW range.
+  Their instructions are inside every measured count (the Rig counts all of them; CPU review, M). Bank 2 has bank 1's
+  port, wait states and caching (wf2/mem-replan.md, M), so the only extra cost is M4 fetch contention on bank 2 (I, small).
+  Moving all four hot (1,996 B) does not fit the 1,452 B spare. wt_frame_dc alone (892 B) would fit, if the device peak
+  shows contention.
+- **Onset rows (CPU, medium; real).** Every voice of a chord starts in the same block, and an envelope's first block is the
+  worst case (44,777 instructions, M). Figures are I, at CPI 1.6..1.9, for the oscillators and our hooks only; stock's
+  filter / VCA / mixer, other tracks and the plugins come on top.
+
+  | Voices | steady, heaviest (37,566 / voice) | first block of a chord (44,777 / voice) |
+  |---|---|---|
+  | 1 | 4.7 .. 5.6 % | 5.6 .. 6.7 % |
+  | 4 | 19 .. 22 % | 22 .. 27 % |
+  | 10 | 47 .. 56 % | 56 .. 67 % |
+
+  Device check: strike a 10-note chord on a heavy Analog / WT-FM track, with one insert on that track and one on a second
+  track, and read the ANALOG peak and the Plugins page. A held chord alone does not show the onset.
+- **CPI caveat (CPU, low; real).** Every cycle figure above uses 1.6.8's device CPI (1.6 typical / 1.9 peak). On 1.7.1 the
+  plugins share the M7's caches every block, the hot DSP (28,692 B) is already larger than the 16 KB I-cache, and four
+  kernels moved within their 32 B line (fm_slow, low_step, run_flat, wt_rd*; same address mod 8). Read these figures as I
+  (1.6.8 CPI). Comparing the device's ANALOG avg / peak with the emulated count for the same patch, with and without
+  inserts, gives 1.7.1's CPI.
 
 ## Plugins
 Prototypes (SDK work copy `bento_mods\plugin SDK\work\`, all pass `mpsdk test`/`build`, each independently reviewed;

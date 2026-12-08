@@ -126,7 +126,7 @@ BASE_SETTINGS = {
     # offsets / ids / frame slots / template bounds are table entries read back from stock's code (synth_witness.py).
     # prop_template_n / _form: 1.7.1's template has 0x321 entries and its users hold the count in movw lr / mov.w r8 (not 1.6.x's
     # cmp.w r3): build.py patches those, with no pad entry. dsp: the DSP ELF is split (dsp_split.ld): the per-sample / per-block
-    # code in window A (bank 1, M7_DSP .. M7_DSP_LIMIT, 0x100 aligned, not 4 KB), the event-rate / rare code at DSP_COLD in the
+    # code in window A (bank 1, M7_DSP .. M7_DSP_LIMIT, 0x100 aligned, not 4 KB), the event-rate / conditional code at DSP_COLD in the
     # bank-2 append run (executes through the default map like M7_CODE; nothing of it runs before MPU_SETUP).
     "stock_171": dict(version="5.04", proven_max=0x19FE98, doc_read_callers=6, prop_template_n=0x321, prop_template_form="movw",
                       dsp=dict(split=True, align=0x100, hot_slack=0x400),
@@ -893,23 +893,32 @@ DSP_REFUSED_LIBM = re.compile(r"^(rint|nearbyint|l?l?round|l?l?rint|fmin|fmax|fl
 
 
 # P4 (1.7.1): the DSP functions that go to the cold block (dsp_split.ld), measured on the BE4.46 sources (P4 inventory,
-# M sizes): each runs at event rate (a property, a note start, a routing change) or only on a rare per-block path (a Shape
-# modulated below the saw, a frame change in the tier-3 reader, a sync engage), never per sample. The entry points the
-# trampolines call are KEPT (DSP_COLD_KEEP). check_dsp_elf refuses a DSP_HOT_FUNCS function placed cold.
+# M sizes): each runs at event rate (a property, a note start, a routing change) or on a conditional per-block path, never
+# inside a per-sample loop. P4 review (M, dsp.elf call edges): some of those paths can run every block while their condition
+# holds: wt_frame_dc on a frame / mip change (every block while Position moves), seed in mixed sync while WT1 feeds B,
+# glide_coef while gliding, reshape_low with Shape in the LOW range. Their instructions are inside test_analog's measured
+# counts (the Rig counts every instruction, cold ones too); bank 2 has bank 1's port, wait states and cacheability (M,
+# wf2/mem-replan.md), so the split costs no cycles beyond M4 fetch contention on bank 2 (I, small). The entry points the
+# trampolines call are KEPT (DSP_COLD_KEEP). check_dsp_elf refuses a function in neither list, a DSP_HOT_FUNCS function
+# outside window A and a DSP_COLD_FUNCS name that did not land in the cold block.
 DSP_COLD_KEEP = ("an_prop", "an_note", "x2_connect", "x2_clear")
 DSP_COLD_FUNCS = DSP_COLD_KEEP + ("wt_prop", "wt_feed", "x2_tidy", "x2_mask", "x2_find", "x2_drop", "x2_lose", "x2_has_voice",
                                   "area_ok", "seed", "glide_coef", "wt_init", "reshape_low", "wt_frame_dc", "wt_settle")
 DSP_HOT_FUNCS = ("an_enter", "an_osc", "an_render", "an_render_fm", "an_master", "an_sub_copy", "an_feed", "an_track",
                  "an_reshape", "wt_rd", "wt_rdc", "wt_rdr", "wt_rdf", "wt_rdfc", "wt_rdx", "wt_feed_b", "wt_play", "wt_body",
                  "wt_kern", "wt_fm_osc", "fm_slow", "low_step", "run_flat", "fm_setup", "fm_env_step", "x2_enter", "sub_fill",
-                 "memcpy")
+                 # P4 review: the per-block / per-sample helpers the compiler keeps out of line (were unlisted, hot by default)
+                 "fm_env_publish", "wt_tagged", "fm_env_e0", "feeds", "an_shape", "param_mod", "x2_gate", "wt_mip_for",
+                 "__aeabi_memcpy")
 
 
 def dsp_cold_sections(names, keep):
     """dsp_split.ld's COLD_SECTIONS: each function's input section by its exact name (extern "C": .text.<name>; a static
-    C++ function: .text._ZL<len><name><params>, matched as .text._ZL<len><name>* with nothing between name and params)."""
+    C++ function: .text._ZL<len><name><params>, matched as .text._ZL<len><name>* with nothing between name and params).
+    P4 review: a name not KEPT is matched in both forms (an extern "C" function listed cold used to match nothing);
+    check_dsp_elf refuses a listed name that did not land in the cold block."""
     plain = " ".join(f".text.{n}" for n in names if n in keep)
-    stat = " ".join(f".text._ZL{len(n)}{n}*" for n in names if n not in keep)   # (the length fixes the name)
+    stat = " ".join(f".text.{n} .text._ZL{len(n)}{n}*" for n in names if n not in keep)   # (the length fixes the name)
     return f"KEEP(*({plain})) *({stat})"
 
 
@@ -982,7 +991,9 @@ def check_dsp_elf(e, origin, limit, cold=None, hot_slack=0):
     trap above; one stray double pulls in about 700 B of compiler_rt), RAM data, constructors, unwind tables. P4 (split,
     cold = (origin, limit)): .text.cold at the cold block and inside it, .text ends hot_slack below the window's end, every
     function of the cold block is a DSP_COLD_FUNCS one and every DSP_HOT_FUNCS one is in the window (a per-sample function
-    in bank 2, or an unlisted function there, refuses)."""
+    in bank 2, or an unlisted function there, refuses). P4 review: every function is in one of the two lists (a new helper
+    must be classified, not defaulted), and every DSP_COLD_FUNCS name is in the cold block (a cold name that matched no
+    section refuses instead of silently staying hot)."""
     secs, syms = elf_sections(e)
     for n in DSP_REFUSED_SECTIONS:
         if n in secs and secs[n][2]:
@@ -1013,6 +1024,12 @@ def check_dsp_elf(e, origin, limit, cold=None, hot_slack=0):
         if stray or hot_out:
             raise SystemExit(f"DSP ELF (split): {stray} in the cold block are not DSP_COLD_FUNCS; {hot_out} (per sample / per "
                              f"block) are not in window A")
+        unlisted = sorted(set(funcs) - set(DSP_HOT_FUNCS) - set(DSP_COLD_FUNCS))
+        cold_not = sorted(f for f in DSP_COLD_FUNCS if f in funcs and f not in in_cold)
+        if unlisted or cold_not:
+            raise SystemExit(f"DSP ELF (split): {unlisted} are in neither DSP_HOT_FUNCS nor DSP_COLD_FUNCS (classify them); "
+                             f"{cold_not} are DSP_COLD_FUNCS but did not land in the cold block (dsp_cold_sections matched "
+                             f"no section)")
 
 
 M7_IMAGE_END = 0x080E0000      # the M7 image's flash ends here; the disk-mode image starts (docs/architecture.md)
@@ -1950,7 +1967,7 @@ def build(base_img, out):
         if BASE + len(img) > DSP_COLD:
             raise SystemExit(f"the image ends at {BASE + len(img):#x}, past DSP_COLD {DSP_COLD:#x}")
         extend((DSP_COLD + len(cold_code) + 3) & ~3, "Analog (P4): extend image with erased (0xFF) flash for the cold DSP block")
-        patch(DSP_COLD, cold_code, blank(DSP_COLD, len(cold_code)), "Analog (P4): M7 DSP code, cold part (event rate; bank 2)")
+        patch(DSP_COLD, cold_code, blank(DSP_COLD, len(cold_code)), "Analog (P4): M7 DSP code, cold part (event rate / conditional per-block paths; bank 2)")
     if inc("bbox"):
       with S.group("bbox"):
         bl_check = asm(f"bl {S.M4_BL_TARGET:#x}", S.M4_BL_SITE)
@@ -2963,7 +2980,7 @@ def synth_ui(base_img, img, patch, extend, sources, s4, out, inc):
         s4.update({"synth.wrap_reg_build": n2, "synth.wrap_pane_title": t1, "synth.wrap_browse": b1, "synth.wrap_pr_dest": pr})
     if inc("drums"):
         s4.update({"synth.wrap_save": x1, "synth.wrap_load": x2, "synth.wrap_context": x3, "synth.wrap_ctor": h1})
-    return len(code) + len(tpl_data) + (len(mx_data) if an else 0)   # X1: the destination table counts too
+    return end - SYNTH_CODE   # P4 review: the slot's real use (code, marker, alignment, template, X1 destination table)
 
 
 def note_on_case(status, two_data=True, native=False, guard=False):

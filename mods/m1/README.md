@@ -350,7 +350,7 @@ bento-playground's proven size on the same hardware revision); `0x081E0000`+ sta
 | CTRL_INPUT | `0x081C9E00..0x081CA000` | 512 B | the hold shortcuts' input hook (later) |
 | COND_UI, M4_CODE | `0x081CA000`, `0x081CA100..0x081CF900` | 256 B, 22 KB | probability helpers (later); the black box (19,228 B in P0) |
 | HOLD, CTRL, STEP, M4_POLY, SYNTH_UI, SYNTH | `0x081CF900..0x081DBD00` | | fixed slots for P2..P4 |
-| DSP cold | `0x081DBD00..0x081DFE98` | 16,792 B | P4: the cold DSP (4,372 B: `build.DSP_COLD_FUNCS`, event-rate code); the image ends `0x081DCE14` (12,420 B under the ceiling) |
+| DSP cold | `0x081DBD00..0x081DFE98` | 16,792 B | P4: the cold DSP (4,372 B: `build.DSP_COLD_FUNCS`: event-rate code and conditional per-block paths, e.g. `wt_frame_dc` while Position moves, `glide_coef` while gliding; their instructions are in the measured counts); the image ends `0x081DCE14` (12,420 B under the ceiling) |
 
 RAM: stock 1.7.1's M7 stack moved up into 1.6.8's slice, so the build moves it down 0xF40 (all twelve literals, all or
 none: `m7_stack_move`): heap `0x24020AA8..0x24049B48` (3,904 B less than stock), stack `0x24049B48..0x2404DB48` (16 KB),

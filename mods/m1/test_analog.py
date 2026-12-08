@@ -533,7 +533,7 @@ class SynthWitness(unittest.TestCase):
         for n in ("OSC_KERNEL", "VOICE_WT1", "VOICE_OSC1_PTR", "ROOT_HANDLE", "SYNTH_VIEW_KEYS", "VIEW_WT_PANE", "EV_ROW_REFRESH",
                   "SYNTH_SLOT_STRIDE", "MXV_TYPE", "MXV_SRC_LIST", "TYPE_WAVETABLE", "EV_MX_ROUTE", "OBJ_HANDLE", "STEP_INDEX"):
             self.assertEqual(d[n], getattr(S, n), n)
-        self.assertGreaterEqual(len([k for k in d if not k.startswith(("src.", "shim."))]), 70, "every name it reads")
+        self.assertEqual({k for k in d if not k.startswith(("src.", "shim."))}, set(self.W.MEASURED), "every name it measures")
         self.assertEqual((d["shim.template_form"], d["shim.template_n"]),
                          (self.settings.get("prop_template_form", "cmp"), self.settings["prop_template_n"]))
         self.assertEqual((d["shim.pane_title_frame"], d["shim.browse_frame"]), (0x32C, 0x20), "the wrappers' frame slots (M)")
@@ -609,6 +609,54 @@ class SynthWitness(unittest.TestCase):
         img[tb + 4 + (S.EV_ROW_REFRESH - lo) - BASE] = ret
         self.refused(bytes(img), "SYNTH_VIEW_NOTIFY's cases")
 
+    def test_a_lost_witness_refuses(self):
+        """P4 review (mutation D: one put() deleted, its value back at 1.6.8's, built and passed): check() refuses unless
+        derive() measured exactly MEASURED, so a witness that stops running cannot ship its name's value unchecked."""
+        derive = self.W.derive
+        try:
+            for name in ("SYNTH_SHOWN_ROW", "ROOT_HANDLE", "BUF_CAPACITY", "ENGINE_PTR"):
+                with self.subTest(lost=name):
+                    self.W.derive = lambda *a, _n=name: {k: v for k, v in derive(*a).items() if k != _n}
+                    self.refused(STOCK_IMG, f"lost ['{name}']")
+        finally:
+            self.W.derive = derive
+
+    def test_the_review_witnesses(self):
+        """P4 review: ENGINE_PTR (MODEL_CHILD_EDIT's engine pointer), GFX_FRAME (the pane paint's frame call), M4_TICK_MS
+        (the M4 SysTick's HAL_IncTick) and LOAD_RING_* (the load ring's block update) are read from stock's code; one
+        mutant each is refused by name (they were guarded only by a literal count or expected_values, which a reviewer can
+        regenerate together with a wrong value)."""
+        c, cases = self.c, []
+        me = c.body(S.MODEL_CHILD_EDIT, 0x200)
+        lit = next(((i.address + 4) & ~3) + int(i.op_str.split("#")[-1].rstrip("]"), 0) for j, i in enumerate(me[:-2])
+                   if c.txt(i).startswith("ldr r0, [pc") and c.bl_target(me[j + 2]) == S.SET_PROPERTY)
+        img = bytearray(STOCK_IMG); struct.pack_into("<I", img, lit - BASE, S.ENGINE_PTR + 4)
+        cases.append((bytes(img), "ENGINE_PTR: stock's code has"))
+        fills = [i.address for i in c.ins(S.WT_PANE_PAINT, 0x240) if i.mnemonic == "bl" and c.bl_target(i) == S.GFX_FILL]
+        fr = next(i.address for i in c.ins(fills[0] + 4, 0x20) if i.mnemonic == "bl")
+        cases.append((self.mutant(fr, f"bl {S.GFX_FRAME + 0x10:#x}"), "GFX_FRAME: stock's code has"))
+        st = struct.unpack_from("<I", STOCK_IMG, self.W.M4_VECTORS + 0x3C - BASE)[0] & ~1
+        inc = next(c.bl_target(i) for i in c.ins(st, 0x10) if i.mnemonic == "bl" and c.txt(c.ins(c.bl_target(i), 2)[0]).startswith("ldr r2, [pc"))
+        i0 = c.ins(inc, 2)[0]
+        img = bytearray(STOCK_IMG); struct.pack_into("<I", img, ((inc + 4) & ~3) + int(i0.op_str.split("#")[-1].rstrip("]"), 0) - BASE,
+                                                     S.M4_TICK_MS + 0x10)
+        cases.append((bytes(img), "M4_TICK_MS: stock's code has"))
+        ld, ux = build.asm(f"ldr.w r3, [lr, #{S.LOAD_RING_IDX:#x}]", BASE), build.asm("uxtb r2, r3", BASE)   # (not pc-relative)
+        ring, o = [], STOCK_IMG.find(ld, 0, 0x080E0000 - BASE)
+        while o >= 0:
+            if not o & 1 and STOCK_IMG.find(ux, o, o + 0x20) >= 0:
+                ring.append(BASE + o)
+            o = STOCK_IMG.find(ld, o + 2, 0x080E0000 - BASE)
+        self.assertEqual(len(ring), 1, "the ring update's index load")
+        img = bytearray(STOCK_IMG)
+        img[ring[0] - BASE:ring[0] - BASE + 4] = build.asm(f"ldr.w r3, [lr, #{S.LOAD_RING_IDX + 4:#x}]", ring[0])
+        st2 = next(i.address for i in c.ins(ring[0], 0x30) if c.txt(i) == f"str.w r3, [lr, #{S.LOAD_RING_IDX:#x}]")
+        img[st2 - BASE:st2 - BASE + 4] = build.asm(f"str.w r3, [lr, #{S.LOAD_RING_IDX + 4:#x}]", st2)
+        cases.append((bytes(img), "LOAD_RING_IDX: stock's code has"))
+        for img, want in cases:
+            with self.subTest(want=want):
+                self.refused(img, want)
+
     def test_the_shim_values_follow_stocks_code(self):
         """The two frame slots the M4 wrappers read and the FM Env stub's voice register come from the witness: a mutant moves
         them (and a stack change between the title site and its frame slot's next use, or a register the stub was not measured
@@ -669,8 +717,17 @@ class PackedWindow(unittest.TestCase):
             self.refused(lambda: build.check_dsp_elf(e, origin, limit, cold, slack), "are not DSP_COLD_FUNCS")
             build.DSP_COLD_FUNCS, build.DSP_HOT_FUNCS = saved[0], saved[1] + ("an_prop",)
             self.refused(lambda: build.check_dsp_elf(e, origin, limit, cold, slack), "are not in window A")
+            # P4 review: a function in neither list (a new helper defaults nowhere), and a cold name that matched no section
+            build.DSP_COLD_FUNCS, build.DSP_HOT_FUNCS = saved[0], tuple(f for f in saved[1] if f != "x2_gate")
+            self.refused(lambda: build.check_dsp_elf(e, origin, limit, cold, slack), "in neither DSP_HOT_FUNCS nor DSP_COLD_FUNCS")
+            build.DSP_COLD_FUNCS = saved[0] + ("an_reshape",)
+            build.DSP_HOT_FUNCS = tuple(f for f in saved[1] if f != "an_reshape")
+            self.refused(lambda: build.check_dsp_elf(e, origin, limit, cold, slack), "did not land in the cold block")
         finally:
             build.DSP_COLD_FUNCS, build.DSP_HOT_FUNCS = saved
+        secs = build.dsp_cold_sections(("an_prop", "an_reshape", "seed"), ("an_prop",))
+        self.assertEqual(secs, "KEEP(*(.text.an_prop)) *(.text.an_reshape .text._ZL10an_reshape* .text.seed .text._ZL4seed*)",
+                         "an extern \"C\" name not KEPT is matched by its plain section too")
         funcs = {build.dsp_func_name(n): a & ~1 for n, a in DSP.items() if not n.startswith("tramp_")}
         self.assertTrue(all(COLD[0] <= funcs[f] < COLD[1] for f in build.DSP_COLD_KEEP), "the trampolines' cold entries")
         self.assertTrue(all(S.M7_DSP <= funcs[f] < S.M7_DSP_LIMIT for f in build.DSP_HOT_FUNCS if f in funcs), "hot ones")
@@ -944,6 +1001,58 @@ class Oscillator(unittest.TestCase):
         self.assertEqual(out, [0.0] * FRAMES)
         self.assertEqual(bytes(r.u.mem_read(r.osc(v, 0) + S.OSC_KERNEL, 0xC0)), before, "state and settings kept")
         self.assertEqual(r.settings(v, 0)[:2], (1, 88))
+
+    def test_the_root_handle_stocks_own_setter_writes(self):
+        """P4 review (mutation W ROOT_HANDLE + 4 survived with the witness off): the test above writes the handle at
+        S.ROOT_HANDLE itself, so a wrong table value agrees with itself. Here stock's setter writes it (the Wavetable root
+        vtable's slot 10, str r1, [r0, #handle]: the call stock makes when it gives a freed root to a new track)."""
+        vt = next(struct.unpack_from("<I", STOCK_IMG, ((i.address + 4) & ~3) + int(i.op_str.split("#")[-1].rstrip("]"), 0) - BASE)[0]
+                  for i in Cs(CS_ARCH_ARM, CS_MODE_THUMB | CS_MODE_MCLASS).disasm(STOCK_IMG[S.WT_VOICE_ALLOC - 0x20 - BASE:
+                                                                                         S.WT_VOICE_ALLOC - BASE], S.WT_VOICE_ALLOC - 0x20)
+                  if i.mnemonic == "ldr" and i.op_str.startswith("r2, [pc"))
+        setter = struct.unpack_from("<I", STOCK_IMG, vt + 40 - BASE)[0] & ~1
+        r = Rig(); root, v = r.voice(0x10); r.w32(root + S.ROOT_HANDLE, 0)
+        r.call(setter, root, 0x10)
+        r.table(0, 0x10, 1, glide=500); r.note(v, 48)
+        r.render(root, v); r.block(); r.render(root, v); r.block()
+        misses = r.r32(SA + SA_STATS + 52)
+        r.render(root, v); r.block()
+        self.assertEqual(r.r32(SA + SA_STATS + 52), misses, "the same handle: the line is kept")
+        r.call(setter, root, 0x20)
+        r.note(v, 60)
+        r.render(root, v); r.block()
+        self.assertEqual(r.r32(SA + SA_STATS + 52), misses + 1, "stock's setter gave the root a new handle: the line refilled")
+        self.assertEqual(r.state(v, 0)["glide"], 0.0, "no slide from the old track's note")
+
+    def test_a_scratch_buffer_stock_finds_too_small_is_not_written(self):
+        """P4 review (mutation W BUF_CAPACITY + 4 survived with the witness off: every rig buffer had capacity = size). The
+        buffer's layout is typed here ({capacity, size, data, ..}) and checked against stock's SCRATCH_SIZE (it sets the
+        size only when the capacity holds n); a buffer whose size word still says n but whose capacity is n / 2 is rendered
+        as silence, one with capacity n is not."""
+        r = Rig()
+        n = FRAMES
+        b = r.alloc(0x20); r.u.mem_write(b, struct.pack("<4I", n // 2, 7, r.alloc(4 * n), 0))
+        r.call(S.SCRATCH_SIZE, b, n)
+        self.assertEqual(r.r32(b + 4), 7, "stock: capacity n / 2 does not hold n")
+        r.u.mem_write(b, struct.pack("<I", n)); r.call(S.SCRATCH_SIZE, b, n)
+        self.assertEqual(r.r32(b + 4), n, "stock: capacity n holds n (capacity at +0, size at +4)")
+        fill = bytes([0xA5]) * (4 * n)
+        def run(cap):
+            r = Rig(); root, v = r.voice(0x33); r.table(0, 0x33, 1); r.shape(v, 0, 0.0); r.note(v, 60)
+            out, od = r.buf(n)
+            sd = r.alloc(4 * n); r.u.mem_write(sd, fill)              # the samples past the capacity: a sentinel
+            scr = r.alloc(0x20); r.u.mem_write(scr, struct.pack("<4I", cap, n, sd, 0))
+            r.call(DSP["an_enter"], root, v)
+            osc = r.osc(v, 0)
+            r.call(r.r32(r.r32(osc)) & ~1, osc, scr, out)
+            return (struct.unpack(f"<{n}f", r.u.mem_read(od, 4 * n)), bytes(r.u.mem_read(sd, 4 * n)),
+                    struct.unpack("<2I", r.u.mem_read(scr, 8)))
+        y, _, _ = run(n)
+        self.assertTrue(any(y), "capacity n: rendered")
+        y, data, head = run(n // 2)
+        self.assertFalse(any(y), "capacity n / 2 (size word n): silence")
+        self.assertEqual((data, head), (fill, (n // 2, n)), "nothing written to the buffer (M, mutation BUF_CAPACITY + 4: the "
+                         "kernel wrote all n samples into a buffer stock sized for n / 2; the output stayed silent)")
 
     def test_one_glide_line_per_root(self):
         r = Rig(); a, va = r.voice(0x10); b, vb = r.voice(0x20)

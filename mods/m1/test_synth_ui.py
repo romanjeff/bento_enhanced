@@ -140,7 +140,7 @@ class Rig:
         self.h1, self.h2 = self.r32(self.w1 + 0x10), self.r32(self.w2 + 0x10)
         for o, t in zip((self.w1, self.w2), types):
             self.set(o, TYPE, t)
-        self.titles, self.posts, self.props, self.shows = [], [], [], []
+        self.titles, self.posts, self.props, self.shows, self.engines = [], [], [], [], []
         def title(uc, a, sz, _): self.titles.append((uc.reg_read(UC_ARM_REG_R0), self.e.text(uc.reg_read(UC_ARM_REG_R1), 40)))
         u.hook_add(UC_HOOK_CODE, title, begin=S.SLOT_TITLE, end=S.SLOT_TITLE)
         def post(uc, a, sz, _): self.posts.append(struct.unpack("<HHIIi", uc.mem_read(uc.reg_read(UC_ARM_REG_R1), 16)))
@@ -149,6 +149,7 @@ class Rig:
             sp = uc.reg_read(UC_ARM_REG_SP)
             self.props.append((uc.reg_read(UC_ARM_REG_R1), uc.reg_read(UC_ARM_REG_R2), uc.reg_read(UC_ARM_REG_R3),
                                struct.unpack("<h", uc.mem_read(sp, 2))[0]))
+            self.engines.append(uc.reg_read(UC_ARM_REG_R0))
             uc.reg_write(UC_ARM_REG_R0, 0); uc.reg_write(UC_ARM_REG_PC, uc.reg_read(UC_ARM_REG_LR))
         u.hook_add(UC_HOOK_CODE, setprop, begin=S.SET_PROPERTY, end=S.SET_PROPERTY)
         def ret0(uc, a, sz, _): uc.reg_write(UC_ARM_REG_R0, 0); uc.reg_write(UC_ARM_REG_PC, uc.reg_read(UC_ARM_REG_LR))
@@ -224,6 +225,16 @@ class Rig:
         """The model's 0xD0 edit (what stock's view posts for an encoder slot's 0xCF)."""
         self.u.mem_write(EV, struct.pack("<HHIIi", EV_EDIT, 0, h, key, value))
         self.call(S.MODEL_CHILD_EDIT, S.MODEL, EV)
+
+    def engine_slot(self):
+        """Where stock's own edit (MODEL_CHILD_EDIT) loads SET_PROPERTY's engine from ("ldr r0, =slot; ldr r0, [r0]" before
+        the bl), read from its code, not from the table: P4 review (ENGINE_PTR at 1.6.8's value passed every suite, the rig
+        recorded no r0)."""
+        ins = list(MD.disasm(STOCK[S.MODEL_CHILD_EDIT - BASE:S.MODEL_CHILD_EDIT - BASE + 0x200], S.MODEL_CHILD_EDIT))
+        for j in range(2, len(ins)):
+            if ins[j].mnemonic == "bl" and int(ins[j].op_str[1:], 16) == S.SET_PROPERTY and ins[j - 1].op_str == "r0, [r0]":
+                return word(STOCK, ((ins[j - 2].address + 4) & ~3) + int(ins[j - 2].op_str.split("#")[-1].rstrip("]"), 0))
+        raise AssertionError("MODEL_CHILD_EDIT: no ldr r0, =X; ldr r0, [r0]; bl SET_PROPERTY")
 
     # ---- stock's page
     def notify(self, code, a=0):
@@ -560,7 +571,10 @@ class Heal(unittest.TestCase):
         r.set(r.w2, FMATK, 20); r.set(r.w2, FMDEC, 40)
         r.edit(r.h2, TYPE, 1)
         self.assertEqual([(k, v, i) for _, k, v, i in r.props], [(TYPE, 1, 1)], "stock's edit: Type alone")
+        eng = r.malloc(0x1000)                       # P4 review: the engine stock's own edit passes (the rig's is 0): a
+        r.w32(r.engine_slot(), eng); r.engines.clear()   # mapped, zeroed object, so a wrong ENGINE_PTR reads another word
         r.props.clear(); r.tick()
+        self.assertEqual(set(r.engines), {eng}, "SET_PROPERTY's r0: the engine stock's own edit passes")
         th = r.r32(r.track + 0x10)
         self.assertEqual(r.props, [(th, SHAPE, 100, 1), (th, SYNC, 1, 1), (th, GLIDE, 0, 1), (th, SUBFM, 700, 1),
                                    (th, FM12, 333, 1), (th, FMATK, 20, 1), (th, FMDEC, 40, 1)])
@@ -1222,6 +1236,21 @@ class ValueTexts(unittest.TestCase):
         self.assertEqual(r.wvalue(3), "Wavetable")
         r.show_row(2)
         self.assertNotIn(r.wvalue(3), ("Wavetable", "Saw>Sq 40%"), "row 2's widgets are stock's")
+
+    def test_row_1_shows_osc2s_text(self):
+        """P4 review (mutation W SYNTH_SHOWN_ROW / SYNTH_VIEW_SHOWN at 1.6.8's values survived with the witness off): only
+        row 0 was checked, where a wrong shown-row read still lands on row 0. OSC2's row (1) on its own bind shows OSC2's
+        Shape, row 0 OSC1's, through stock's row bind alone (no tick in between)."""
+        r = Rig(types=(1, 1)); r.set(r.w1, SHAPE, 0); r.set(r.w2, SHAPE, 64); r.tick()
+        r.show_row(1)
+        self.assertEqual(r.wvalue(2), "Saw>Sq 40%", "row 1: OSC2's Shape")
+        r.show_row(0)
+        self.assertEqual(r.wvalue(2), "Sine", "row 0: OSC1's Shape")
+        r = Rig(types=(0, 1)); r.set(r.w2, SHAPE, 64); r.tick()
+        r.show_row(1)
+        self.assertEqual(r.wvalue(2), "Saw>Sq 40%", "row 1 with a Wavetable OSC1")
+        r.show_row(0)
+        self.assertEqual(r.wvalue(2), "0", "row 0: stock's Position")
 
     def test_an_out_of_range_type_turns_from_what_it_shows(self):
         """Review rev_m4_1 (Y1): stock's two-label widget kept Type 7 / -1 at its last entry ('Analog'): right did nothing

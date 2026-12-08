@@ -546,7 +546,8 @@ class Project(unittest.TestCase):
 
     def test_stock_168_opens_it_as_a_plain_wavetable(self):
         """Stock 1.6.8 (no keys of ours in its template, no descriptors): the project opens, its oscillators have stock's
-        seven keys and their values, and stock's next save drops our attributes."""
+        seven keys and their values, and stock's next save drops our attributes. (STOCK is this build's base: on 1.7.1 it is
+        stock 1.7.1's reader; P4 review S3 asked for that and missed this test, Downgrade adds the push.)"""
         r = Rig(img=STOCK, wrap=False)
         st = r.load(self.text)
         t = r.wt_tracks(st)[0]; c = r.children(t)
@@ -1687,6 +1688,32 @@ class CrossBase(unittest.TestCase):
         r2 = Rig()
         c2 = r2.children(r2.wt_tracks(r2.load(again))[0])
         self.assertEqual([r2.ours(c2[0]), r2.ours(c2[1])], [V1, V2], "saved by 1.7.1 and read back")
+
+
+@unittest.skipUnless(BUILT, "no analog group in this image")
+class Downgrade(unittest.TestCase):
+    """P4 review (S3): going back to stock. Stock's own reader (the base image, none of our hooks: no registry keys of ours,
+    stock's template) opens a project this build saved (our bento_* attributes on both oscillator cells): the project
+    loads, stock's values are kept (WT1's Position 321), ours are dropped (stock's seven type-6 keys only), stock's push
+    sends none of them, and stock's save writes no bento_* attribute. plan-native-props.md measured this on 1.6.1 / 1.6.8;
+    this runs it on every base the analog group is built for."""
+    def test_stock_opens_a_project_this_build_saved(self):
+        r = Rig()
+        setup_wt(r)
+        text = r.save()
+        self.assertIn('bento_osc_type="1"', text, "control: this build wrote our tokens")
+        s = Rig(img=STOCK, wrap=False)
+        st = s.load(text)
+        c = s.children(s.wt_tracks(st)[0])
+        self.assertEqual(s.prop(c[0], 0xC9), 321, "stock's Position kept")
+        self.assertEqual([s.ours(c[0]), s.ours(c[1])], [[None] * len(KEYS)] * 2, "our keys dropped")
+        self.assertEqual([k for _, k, _ in s.props_of(c[0])], STOCK_T6, "stock's seven only")
+        s.call(S.STORE_COPY_ALL, s.live, st)
+        s.props.clear()
+        s.call(S.LOAD_PUSH_ALL, S.MODEL, count=200_000_000)
+        self.assertTrue(s.props, "control: stock's push ran")
+        self.assertEqual([p for p in s.props if p[1] in KEYS], [], "stock's push sends none of ours")
+        self.assertNotIn("bento_", s.save(st), "stock's save writes none of ours")
 
 
 if __name__ == "__main__":
