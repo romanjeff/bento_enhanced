@@ -119,6 +119,8 @@ class Mod(unittest.TestCase):
         self.assertGreater(self.blocks, 300, "the writer, the XML library and the reader are stock's")
 
 
+@unittest.skipUnless(all(S.has(n) for n in ("REC_MSG_5", "REC_MSG_6", "BUS_TAKE")),
+                     "the M7 recorder producers are test-only names not reviewed on this base (P3: open)")
 class RecordedNotes(unittest.TestCase):
     """The per-step word stock gives a recorded note (S4+S5 review). The M4's recording handler (MEL_NOTE_ON's caller)
     copies words 0..5 of an M7 message into the new note, so its +0x14 is the message's word 5. Every message that

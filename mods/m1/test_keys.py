@@ -17,10 +17,17 @@ from unicorn.arm_const import *
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import json
 from bases import from_build
+from expected_values import EXPECTED
 S = from_build(sys.argv[2], Path(sys.argv[1]).read_bytes())   # the base table this build was made from
+X = EXPECTED[S.module]                                         # the independent record (P3: CLAIM_TOP, the MIDI out keys)
 STOCK = Path(sys.argv[1]).read_bytes()
 IMG = (Path(sys.argv[2]) / "bento1.bin").read_bytes()
 MAN = json.loads((Path(sys.argv[2]) / "manifest.json").read_text())
+# P3: a key this build's groups use must be reviewed; the rest (mx's, hold's on 1.7.1, where those groups are left out) skip
+USES = set().union(*MAN["uses"].values()) if "uses" in MAN else None
+# P3 (1.7.1): claim() takes the same 11 keys as on 1.6.8 (CLAIM_TOP 0x1F2 keeps it out of stock's new plugin block)
+CLAIM_168 = [0x1E3, 0x1D9, 0x1D1, 0x1D0, 0x1CF, 0x1CE, 0x1C8, 0x1C4, 0x1C3, 0x1C2, 0x1C1]
+STOCK_168 = Path(sys.argv[1]).resolve().parent.parent / "stock-1.6.8" / "bento1.bin"
 del sys.argv[1:3]
 # S6a (T6): the synth keys. The plan's allow-list (docs/plan-synths-168.md section 5), typed here: Analog (in this
 # image when the group is), the drums' ten (S6c) and Track FX's nineteen (later) must be clean too.
@@ -41,6 +48,10 @@ DRUMS = "drums" not in MAN.get("omitted", []) and "drums" not in MAN.get("disabl
 ALLOW = {"analog": (0x1C0, 0x1A7, 0x1AB, 0x1B7, 0x18B, 0x132, 0x1A4, 0x1A0),
          "drums": (0x1AE, 0x1AF, 0x1B0, 0x1B1, 0x1B2, 0x1B3, 0x1B4, 0x1A8, 0x1A2)}
 RETIRED = ()                 # BE4.43: none (BE4.42's 0x1A4 is FM Atk's)
+# P4 (1.7.1): immediates of an allow-listed key's value that are not key uses, each with the instructions around it (decoded
+# here, so a moved or changed site fails): 1.7.1's new low-M4 code compares a smoothed counter >> 4 with 448 (= 0x1C0, Type's
+# number), right after storing the counter (P4 batch B3, both reviewers; M)
+NON_KEY = {"stock_171": {0x08108C74: ("asrs r2, r3, #4", "cmp.w r2, #0x1c0", "bls")}}.get(S.module, {})   # addr-ok: P4 B3
 # the drum keys' descriptors (P4-1 N2): (key, type, title, choices, lo, hi, token); integers (type 2, as stock's Shift),
 # knobs 0..127 (docs/p4-engine-spec.md), the engine a dense index 0..5, the flag 0 / 1; the registry title is the Kick's
 DRUM_DESC = [(0x1AE + i, 2, t, 0, 0, 127, f"bento_drum_k{i + 1}")
@@ -107,6 +118,8 @@ class Registry(unittest.TestCase):
     def test_every_key_we_name_is_the_parameter_we_mean(self):
         for name, want in WANT.items():
             with self.subTest(key=name):
+                if USES is not None and name not in USES and not S.has(name):
+                    continue                           # a left-out group's key (P3: mx / hold on 1.7.1)
                 self.assertTrue(S.has(name), "reviewed, with a value, on this base")
                 got = self.reg.get(getattr(S, name))
                 self.assertEqual(got and got[1:], want, hex(getattr(S, name)))
@@ -114,13 +127,40 @@ class Registry(unittest.TestCase):
     def test_bare_midi_out_keys(self):
         for k, want in BARE.items():
             self.assertEqual(self.reg[k][1:], want, hex(k))
+        self.assertEqual((X["KEY_MIDI_PORT"], X["KEY_MIDI_CH"]), tuple(BARE), "P3: the named KEY_MIDI_PORT / KEY_MIDI_CH")
 
     def test_claim_takes_keys_no_stock_entry_has(self):
-        """claim(): 11 empty keys from REG_KEYS - 1 down, all >= 0x100 (m4_step.c); they must exist and be free."""
-        free = [k for k in range(S.REG_KEYS - 1, 0xFF, -1) if k not in self.reg][:11]
+        """claim(): 11 empty keys from CLAIM_TOP - 1 down, all >= 0x100 (m4_step.c); they must exist and be free. P3:
+        CLAIM_TOP is REG_KEYS on 1.6.x; on 1.7.1 0x1F2, below stock's plugin block (0x1F2..0x219, whose holes 0x214 /
+        0x215 the M7 dispatches), so the set is 1.6.8's."""
+        top = X["CLAIM_TOP"]
+        self.assertLessEqual(top, S.REG_KEYS)
+        free = [k for k in range(top - 1, 0xFF, -1) if k not in self.reg][:11]
         self.assertEqual(len(free), 11)
-        self.assertTrue(all(0x100 <= k < S.REG_KEYS for k in free))
+        self.assertTrue(all(0x100 <= k < top for k in free))
+        if S.module in ("stock_168", "stock_171"):
+            self.assertEqual(free, CLAIM_168)
+        if top < S.REG_KEYS:
+            self.assertTrue(all(k in self.reg or k in (0x214, 0x215) for k in range(top, S.REG_KEYS)),
+                            "above CLAIM_TOP: stock's block (its two holes are dispatched by the M7)")
+            holes = immediates(STOCK, ((BASE, S.M7_DSP),), (0x214, 0x215))
+            self.assertTrue(holes[0x214] and holes[0x215], "control: stock 1.7.1's M7 tests the holes by number")
+            uncapped = [k for k in range(S.REG_KEYS - 1, 0xFF, -1) if k not in self.reg][:2]
+            self.assertEqual(uncapped, [0x215, 0x214], "without the cap claim() would take the holes first")
         print(f"\n  claim() on {S.label}: {', '.join(hex(k) for k in free)}", file=sys.stderr)
+
+    @unittest.skipUnless(S.module == "stock_171" and STOCK_168.exists(), "1.7.1 only, with stock 1.6.8 next to it")
+    def test_claimed_keys_have_no_new_use_on_171(self):
+        """P3 open question 1: stock uses some claimed keys as property ids on both bases (movw / mov.w / cmp.w by number; M7
+        range 0x1B8..0x1D1). 'Never used' is not true on 1.6.8 either; what 1.7.1 must not add is a new use: per key the
+        same number of immediates in both cores, and the same key-range tests covering them (lo, n, table or not)."""
+        old = STOCK_168.read_bytes()
+        ranges = lambda img: ((BASE, S.M7_DSP), (0x08100000, BASE + len(img)))   # M7 code up to the zero gap (both bases), the M4 half
+        a, b = immediates(old, ranges(old), CLAIM_168), immediates(STOCK, ranges(STOCK), CLAIM_168)
+        self.assertEqual({k: len(v) for k, v in b.items()}, {k: len(v) for k, v in a.items()})
+        cover = lambda img: sorted((k, lo, n, t is not None) for _, lo, n, _, t in key_ranges(img, ranges(img))
+                                   for k in CLAIM_168 if lo <= k <= lo + n)
+        self.assertEqual(cover(STOCK), cover(old))
 
 
 def immediates(img, ranges, wanted):
@@ -193,7 +233,7 @@ def key_ranges(img, ranges):
     return [tuple(e[:5]) for e in out]
 
 
-@unittest.skipUnless(S.module == "stock_168", "the synth keys are 1.6.8's (the group is left out on 1.6.1)")
+@unittest.skipUnless(S.module in ("stock_168", "stock_171"), "the synth keys are 1.6.8's and 1.7.1's (left out on 1.6.1)")
 class SynthKeys(unittest.TestCase):
     """T6: the reviewed allow-list against stock's registry and code; BE4.40's N2 (np_keys, m4_synth.c) on top of it."""
     @classmethod
@@ -222,11 +262,33 @@ class SynthKeys(unittest.TestCase):
         MODEL_CHILD_EDIT's own special cases are found (control): none of ours is one."""
         keys = ALLOW["analog"] + ALLOW["drums"]
         hits = immediates(STOCK, ((BASE, S.M7_DSP), (0x08100000, BASE + len(STOCK))), keys)   # M7 code up to the zero gap; the M4 half
+        from capstone import Cs, CS_ARCH_ARM, CS_MODE_THUMB, CS_MODE_MCLASS
+        md = Cs(CS_ARCH_ARM, CS_MODE_THUMB | CS_MODE_MCLASS)
+        for a, shape in NON_KEY.items():                          # P4: each known non-key site, by its decoded shape
+            ins = [f"{i.mnemonic} {i.op_str}" for i in md.disasm(STOCK[a - 2 - BASE:a + 6 - BASE], a - 2)]
+            self.assertEqual((ins[0], ins[1], ins[2].split()[0]), shape, f"the non-key immediate at {a:#x}")
+            for v in hits.values():
+                if a in v:
+                    v.remove(a)
         self.assertEqual({hex(k): [hex(a) for a in v] for k, v in hits.items() if v}, {})
         native = immediates(STOCK, ((0x08100000, BASE + len(STOCK)),), (S.KEY_SEL_TRACK,))[S.KEY_SEL_TRACK]
         self.assertGreater(len(native), 3, "control: a key stock does load by number is found")
         special = immediates(STOCK, ((S.MODEL_CHILD_EDIT, S.MODEL_CHILD_EDIT + 0x1C8),), (0x143, 0x14E, 0x150))
         self.assertTrue(all(special.values()), f"control: the 0xD0 edit's special cases are found there {special}")
+
+    @unittest.skipUnless(S.module == "stock_171" and STOCK_168.exists(), "1.7.1 only, with stock 1.6.8 next to it")
+    def test_the_synth_keys_have_no_new_use_on_171(self):
+        """P4 (as P3's claimed keys): what 1.7.1 must not add for our keys is a new use: per key the same immediates in both
+        cores (NON_KEY's decoded sites aside) and the same key-range tests covering them (base, count, table or not)."""
+        old = STOCK_168.read_bytes()
+        keys = ALLOW["analog"] + ALLOW["drums"]
+        ranges = lambda img: ((BASE, S.M7_DSP), (0x08100000, BASE + len(img)))
+        a, b = immediates(old, ranges(old), keys), immediates(STOCK, ranges(STOCK), keys)
+        b = {k: [x for x in v if x not in NON_KEY] for k, v in b.items()}
+        self.assertEqual({k: len(v) for k, v in b.items()}, {k: len(v) for k, v in a.items()})
+        cover = lambda img: sorted((k, lo, n, t is not None) for _, lo, n, _, t in key_ranges(img, ranges(img))
+                                   for k in keys if lo <= k <= lo + n)
+        self.assertEqual(cover(STOCK), cover(old))
 
     def test_stocks_key_range_tests_send_the_analog_keys_to_their_default(self):
         """Review S4: stock also tests keys by range (sub rX, rY, #K; cmp rX, #N), which the immediate scan cannot see.

@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-/* Synth area (S6a, docs/plan-synths-168.md section 4): 32 KB of SDRAM directly below the M1 Region,
- * taken by the M7 in the same reservation as the Region (m7_polyat.c region_reserve), so stock's
- * ext pool loses 48 KB in one step and the Region keeps its address.
+/* Synth area (S6a, docs/plan-synths-168.md section 4): SYNTH_BYTES of SDRAM directly below the M1 Region (32 KB on
+ * 1.6.x, 4 KB on 1.7.1 since 5.05), taken by the M7 in the same reservation as the Region (m7_polyat.c region_reserve),
+ * so stock's ext pool loses SYNTH_TOTAL (48 KB / 20 KB) in one step and the Region keeps its address.
  *
  *   EXT_POOL_END - SYNTH_TOTAL .. EXT_POOL_END - M1_REGION_RESERVE   synth area (this file)
  *   EXT_POOL_END - M1_REGION_RESERVE .. EXT_POOL_END                  M1 Region (diag_shared.h)
@@ -28,9 +28,17 @@
 #ifndef SYNTH_SHARED_H
 #define SYNTH_SHARED_H
 
-#define SYNTH_BYTES 0x8000u                                 /* 32 KB */
+/* P5 (5.05, docs/plan-171-port.md P4 section, "Synth area per base"): the area's size is per base. 1.6.x keeps 32 KB
+ * (analog +0x0000..+0x1000, drums +0x1000..+0x4600, the never-used Track FX reservation +0x6000..+0x8000); stock 1.7.1
+ * has no drums (omit_off) and its Track FX are plugins, so build.py passes -DBE_SYNTH_BYTES=0x1000u there (BASE_SETTINGS
+ * synth_bytes): analog's 4 KB alone. build.py reads the default from the line below (synth_bytes). */
+#ifndef BE_SYNTH_BYTES
+#define SYNTH_BYTES 0x8000u                                 /* 32 KB (1.6.x) */
+#else
+#define SYNTH_BYTES BE_SYNTH_BYTES                          /* 1.7.1: 0x1000u */
+#endif
 #define SYNTH_TOTAL (0x4000u + SYNTH_BYTES)                 /* + the M1 Region (M1_REGION_RESERVE) */
-#define SYNTH_AREA (S_EXT_POOL_END - SYNTH_TOTAL)           /* 1.6.8: 0xC5FF4000 */
+#define SYNTH_AREA (S_EXT_POOL_END - SYNTH_TOTAL)           /* 1.6.8: 0xC5FF4000; 1.7.1: 0xC5FFB000 */
 #define SYNTH_POOL_MARGIN 0x100000u                         /* taken only if the pool keeps 1 MB */
 #define SA(off) (SYNTH_AREA + (off))
 /* How the M7 took its reservation this boot: a word of its private slice line (M7_REGION_CACHE + 0x10), which it
@@ -209,7 +217,24 @@ typedef struct {
 #define DRUM_CELL_BYTES 256u
 /* +0x4400 drum run state (M7 private, 512 B: block counter, the current cell's RNG, powf memo, carrier cache) */
 #define SA_DRUN 0x4400u
-/* +0x4600.. spare, +0x6000.. Track FX: reserved, see the plan */
+/* +0x4600.. spare, +0x6000.. Track FX: reserved, see the plan (1.6.x only; 1.7.1's area ends at +0x1000) */
+#define SA_DRUMS_END (SA_DRUN + 0x200u)                     /* the drums' part ends here (+0x4600) */
+
+/* P5: the area's layout fits its per-base size (each core and the DSP compile this check).
+ * Analog: everything up to FM buffer B's end (+0x1000; the M7 header, M4 header, stats, run state, X2, glide lines, FM
+ * buffers; drum stats +0x80 sit inside it). Drums: up to SA_DRUMS_END, so a drum build on a base with the small area
+ * stops here (build.py refuses it first, naming the fix: the base's synth_bytes back to 0x8000). The area base stays 4 KB
+ * aligned (EXT_POOL_END - SYNTH_TOTAL; build.py check_region_assumptions), so every 32 B line is the area's own. */
+#define SA_ANALOG_END (SA_FMBUF_B + 4u * AN_FM_FRAMES)       /* +0x1000 */
+#if SA_ANALOG_END > SYNTH_BYTES
+#error "synth area: the analog layout does not fit SYNTH_BYTES"
+#endif
+#if !defined(BE_OMIT_DRUMS) && !defined(BE_NO_DRUMS) && SA_DRUMS_END > SYNTH_BYTES
+#error "synth area: drums need SA_DRUMS_END bytes; this base's area is smaller (build.py BASE_SETTINGS synth_bytes)"
+#endif
+#if (SYNTH_BYTES & 0xFFFu) || SYNTH_BYTES < 0x1000u
+#error "synth area: SYNTH_BYTES must be whole 4 KB pages"
+#endif
 /* The drum keys (S6c-2): seven contiguous keys of the reviewed allow-list, S_KEY_DR_FIRST + i for knob i, all or nothing
  * (m4_synth.c synth_keys). The Kick uses all seven. */
 #define DRUM_KNOBS 8u

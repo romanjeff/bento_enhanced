@@ -49,21 +49,46 @@ static void ensure_init(void) {
     CHEAD->magic = COND_MAGIC;
 }
 
+/* BE_COND_RECLAIM (1.7.1, P2 review): stock allocates each track object with new (TRACK_CTOR's one caller, 0x0805A4A2,
+ * after a 0x8798 B allocation), so a project load can bring new sequence addresses while the slots of the old ones stay
+ * taken. Without reclaiming, the 17th address found every slot used and every condition played as Always until the next
+ * reboot. Each slot keeps a use stamp (r[1], from CHEAD->r[0]); with no free slot the least recently used one is taken
+ * (a stale track's first). 1.6.x keep the old code (byte-identical builds). */
+#ifdef BE_COND_RECLAIM
+#define STAMP(c) ((c)->r[1])
+#define NOW (CHEAD->r[0])
+#endif
+
 static volatile Counter *entry(u32 seq) {
     ensure_init();
     u32 owner = W(seq, 12), row = W(seq, 0x86C0);
     volatile Counter *free_c = 0;
+#ifdef BE_COND_RECLAIM
+    u32 now = ++NOW;
+    volatile Counter *old_c = &COUNTERS[0];
+#endif
     for (u32 i = 0; i < NCOUNTERS; i++) {
         volatile Counter *c = &COUNTERS[i];
         if (c->sequence == seq) {
             if (c->owner != owner || c->row != row) {
                 c->owner = owner; c->row = row; c->loop = 0; c->boundaries = 0; c->r[0] = 0;
             }
+#ifdef BE_COND_RECLAIM
+            STAMP(c) = now;
+#endif
             return c;
         }
         if (!c->sequence && !free_c) free_c = c;
+#ifdef BE_COND_RECLAIM
+        if (now - STAMP(c) > now - STAMP(old_c)) old_c = c;   /* unsigned ages: a wrapping stamp still orders */
+#endif
     }
+#ifdef BE_COND_RECLAIM
+    if (!free_c) free_c = old_c;
+    STAMP(free_c) = now;
+#else
     if (!free_c) return 0;
+#endif
     free_c->owner = owner; free_c->row = row; free_c->loop = 0; free_c->boundaries = 0; free_c->r[0] = 0;
     free_c->sequence = seq;
     return free_c;

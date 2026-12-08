@@ -33,6 +33,7 @@
 #ifndef BE_OMIT_SYNTH
 #include "synth_shared.h"                          /* SYNTH_TAKE (counters: the Region's stats only after this boot's take) */
 #endif
+M7_BOUNDS_WITNESS                                  /* P0: moved bases only (diag_shared.h) */
 
 #define FN(a, t) ((t)((a) | 1u))
 #define TICK_MS (*(volatile u32 *)S_M4_TICK_MS)     /* native HAL tick (Lab-verified) */
@@ -389,7 +390,13 @@ static const RamBlock RAM_BLOCKS[2] = {
 };
 #ifndef BE_OMIT_DRUMS
 _Static_assert(SLICE(DK4_SLICE) == S_RAMCHK_D2B, "DK4 takes the start of RAMCHK top");
+/* P0 review: on 1.7.1 the slice is 0x2480 B and DK4 would take all of RAMCHK top: ramchk_arm would then write its magic at
+ * S_D2_SLICE_END, outside our slice (stock's Device RAM). A drums build must make room first (no byte change: assert only). */
+_Static_assert(SLICE(DK4_SLICE_END) < S_D2_SLICE_END, "RAMCHK top is empty: DK4 reaches the end of the slice");
+#else
+_Static_assert(S_RAMCHK_D2B < S_D2_SLICE_END, "RAMCHK top is empty");
 #endif
+_Static_assert(S_RAMCHK_AXI < S_RAMCHK_AXI_END, "RAMCHK axi is empty");
 _Static_assert(S_RAMCHK_AXI_END == S_D2_SLICE && S_RAMCHK_D2B == S_D2_SLICE + 0x2000u, "RAMCHK blocks around the slice");
 #endif
 #define RAMCHK_N (sizeof(RAM_BLOCKS) / sizeof(RAM_BLOCKS[0]))
@@ -491,6 +498,9 @@ static void counters(Out *o) {
     u32 rg = CFG->region;
 #ifndef BE_OMIT_SYNTH
     int taken = (SYNTH_TAKE >> 24) == SYNTH_TAKE_TAG;   /* the M7 publishes it after the Region's zeroing (m7_polyat.c) */
+#elif defined(BE_REGION_UNTAKEN)
+    int taken = 0;   /* P0 (1.7.1, BASE_SETTINGS m4_flags): no poly cap, nothing takes or zeroes the Region. A per-base
+                      * switch, not BE_NO_POLY_CAP: a 1.6.1 BE_DISABLE=poly_cap bisect keeps its v3.70 bytes */
 #else
     int taken = 1;                                   /* 1.6.1: the v3.70 reservation, no take word */
 #endif
@@ -537,6 +547,13 @@ static void counters(Out *o) {
 /* The last DIAG_RECORDS trace records, oldest first, regardless of whether they
  * were already logged (after a crash these are the final moments). */
 static void ring_tail(Out *o, u32 ms) {
+#ifdef BE_TRACE_STATS_ONLY
+    /* P1 (1.7.1, BASE_SETTINGS m4_flags): the M7 keeps no per-event records on this base (m7_diag.c put()); an empty tail
+     * here would read as "nothing happened before the alarm" */
+    (void)ms;
+    puts_(o, "(no per-event trace on this firmware: M7 statistics only, above)\r\n");
+    return;
+#endif
     if (M7H->magic != DIAG_MAGIC) { puts_(o, "(no M7 trace in RAM)\r\n"); return; }
     u32 wr = M7H->wr;
     for (u32 i = DIAG_RECORDS; i > 0; i--) {
@@ -596,11 +613,22 @@ static void init(u32 now) {
     /* Preflight exactly like Lab: the native allocator crashes on overflow.
      * One check covers all allocations (each is rounded up to 32 bytes). */
     if (end > cur && end - cur >= BUF_BYTES + sizeof(CapBlock) + 64u) {
+#ifdef BE_ALLOC_ATOMIC
+        /* 1.7.1 (P0 review): stock's bump allocator is an unlocked load/store of its cursor, and 1.7.1's plugin manager
+         * also allocates from it around boot. With interrupts masked no other task can run inside our two calls (the
+         * allocator never blocks, and the preflight above rules out its overflow fault). Our own got == cur checks
+         * still catch an allocation that completed between the preflight and here. */
+        u32 primask;
+        __asm volatile ("mrs %0, primask\n cpsid i" : "=r" (primask) :: "memory");
+#endif
         u32 got = FN(S_UI_BUMP_ALLOC, u32 (*)(u32))(BUF_BYTES);
         if (got == cur) buf = got;
         cur = BUMP_CUR;
         got = FN(S_UI_BUMP_ALLOC, u32 (*)(u32))(sizeof(CapBlock));   /* M2 pressure capture */
         if (got == cur) capb = got;
+#ifdef BE_ALLOC_ATOMIC
+        __asm volatile ("msr primask, %0" :: "r" (primask) : "memory");
+#endif
     }
     if (capb) {
         for (u32 i = 0; i < sizeof(CapBlock); i += 4) *(volatile u32 *)(capb + i) = 0;
@@ -969,7 +997,9 @@ __attribute__((used, retain)) void dump_after_save(const char *path) {
     /* v3.68: nothing longer. Copying the old log and writing up to 256 KB from the UI task
      * left half-written files (BENTO_DIAG_prev.log dated 1969 on BE3.65 and on the features-off
      * build) and a save-time restart, and chkdsk found the card's bitmap damaged. BENTO_DIAG.log
-     * is now only written with the opt-in LOG_LIVE word, which the tests use. */
+     * is now only written with the opt-in LOG_LIVE word, which the tests use. P0 (1.7.1, entries2 review, M): there the
+     * save path, and so this function, runs on the pcmStreamer task (stock's save, called from its dispatcher), poll() and init()
+     * on defaultTask; the addresses in this file's older comments are 1.6.x's (the code takes every address from the table). */
     if (LOG_LIVE == LOG_LIVE_MAGIC) flush();
 }
 

@@ -206,9 +206,9 @@ static int dk_live(u32 h) {
     for (u32 i = 0; i < n && i < 12u; i++) {
         void *o = (void *)W(store, 4u * i);
         u32 k = o ? W(o, S_NODE_CHILD_N) : 0u;
-        for (u32 c = 0; c < k && c < 0x244u; c++) {
+        for (u32 c = 0; c < k && c < S_NODE_CHILD_CAP; c++) {
             void *ch = (void *)W(o, S_NODE_CHILDREN + 4u * c);
-            if (ch && W(ch, 0x10) == h) return 1;
+            if (ch && W(ch, S_OBJ_HANDLE) == h) return 1;
         }
     }
     return 0;
@@ -290,9 +290,9 @@ __attribute__((used, retain)) u32 an_destroy(void *obj, void *pool, u32 r2, u32 
     volatile Dk4 *d = DK4;
     if (obj && dk_any(d)) {
         u32 n = W(obj, S_NODE_CHILD_N);
-        for (u32 c = 0; c < n && c < 0x244u; c++) {
+        for (u32 c = 0; c < n && c < S_NODE_CHILD_CAP; c++) {
             void *ch = (void *)W(obj, S_NODE_CHILDREN + 4u * c);
-            u32 ph = ch ? W(ch, 0x10) : 0u;
+            u32 ph = ch ? W(ch, S_OBJ_HANDLE) : 0u;
             if (dk_find(d, ph) >= 0) { dk_mark(ph, 0, 0); bump(&d->dropped); }
         }
     }
@@ -309,9 +309,9 @@ __attribute__((used, retain)) u32 an_clone(void *src, void *pool, void **out) {
             u32 n = W(src, S_NODE_CHILD_N);
             if (n != W(*out, S_NODE_CHILD_N)) bump(&d->clone_skips);
             else
-                for (u32 c = 0; c < n && c < 0x244u; c++) {
+                for (u32 c = 0; c < n && c < S_NODE_CHILD_CAP; c++) {
                     void *s = (void *)W(src, S_NODE_CHILDREN + 4u * c), *t = (void *)W(*out, S_NODE_CHILDREN + 4u * c);
-                    if (s && t && B(s, 4) == B(t, 4) && dk_find(d, W(s, 0x10)) >= 0) dk_copy(W(s, 0x10), W(t, 0x10), &d->carried);
+                    if (s && t && B(s, 4) == B(t, 4) && dk_find(d, W(s, S_OBJ_HANDLE)) >= 0) dk_copy(W(s, S_OBJ_HANDLE), W(t, S_OBJ_HANDLE), &d->carried);
                 }
         }
     }
@@ -327,7 +327,7 @@ __attribute__((naked, noinline)) static u32 stock_dup(void *store, u32 type, voi
 __attribute__((used, retain)) u32 dr_dup(void *store, u32 type, void *parent, void *src, void **out) {
     u32 ok = stock_dup(store, type, parent, src, out);
     volatile Dk4 *d = DK4;
-    if (ok && src && out && *out && dk_any(d) && dk_find(d, W(src, 0x10)) >= 0) dk_copy(W(src, 0x10), W(*out, 0x10), &d->dups);
+    if (ok && src && out && *out && dk_any(d) && dk_find(d, W(src, S_OBJ_HANDLE)) >= 0) dk_copy(W(src, S_OBJ_HANDLE), W(*out, S_OBJ_HANDLE), &d->dups);
     return ok;
 }
 #endif
@@ -357,6 +357,7 @@ static void put_knobs(volatile SaKnobs *t, u32 h, u32 word, u32 v0, u32 v1) {
     t->tail = s; t->head = s; dsb();
 }
 #define KTAB ((volatile SaKnobs *)SA(SA_DKTAB))
+_Static_assert(SA_DKTAB + SA_DKTAB_N * sizeof(SaKnobs) <= SYNTH_BYTES, "P5: the drum knob lines inside this base's synth area");
 #endif
 /* DK4 into the synth area when it changed, or for a new M7 generation / M4 boot. The M4 header's drum_serial moves by 2 on
  * each publish; its Analog serial stays 2 (nothing of Analog is published since BE4.40). */
@@ -508,7 +509,7 @@ __attribute__((used, retain)) void dr_np_keys(void) {
 }
 #endif
 
-#define TYPE_WT_OSC 6u                                 /* a Wavetable oscillator object (WT1 / WT2: the track's first two type-6 children) */
+#define TYPE_WT_OSC S_TYPE_WT_OSC                       /* a Wavetable oscillator object (WT1 / WT2: the track's first two type-6 children) */
 static u32 obj_type(void *object) { return ((u32 (*)(void *))W((void *)W(object, 0), 0))(object); }
 /* ---- the selected track and an oscillator's Type -------------------------------------------------------------------- */
 static u32 sel_track(void) { return FN(S_GET_PROPERTY, u32 (*)(void *, u32))((u8 *)MODEL + 4, S_KEY_SEL_TRACK); }
@@ -684,9 +685,9 @@ static void title_text(u32 o, u32 h, int osc1, char *buf) {
 /* The handle of the track's oscillator k (its k-th type-6 child), 0 if none. */
 static u32 nth_osc(void *track, u32 k) {
     u32 n = W(track, S_NODE_CHILD_N);
-    for (u32 c = 0; c < n && c < 0x244u; c++) {
+    for (u32 c = 0; c < n && c < S_NODE_CHILD_CAP; c++) {
         void *ch = (void *)W(track, S_NODE_CHILDREN + 4u * c);
-        if (ch && obj_type(ch) == TYPE_WT_OSC && !k--) return W(ch, 0x10);
+        if (ch && obj_type(ch) == TYPE_WT_OSC && !k--) return W(ch, S_OBJ_HANDLE);
     }
     return 0;
 }
@@ -734,10 +735,10 @@ __attribute__((used, retain)) void an_browse(void *view, void *ev, u32 h) {
 static u32 osc_instance(u32 trackh, u32 h) {
     void *t = resolve(trackh);
     u32 n = t ? W(t, S_NODE_CHILD_N) : 0u, k = 0;
-    for (u32 c = 0; c < n && c < 0x244u; c++) {       /* X3 review: nth_osc's bound (S_NODE_CHILD_N's), not 64 */
+    for (u32 c = 0; c < n && c < S_NODE_CHILD_CAP; c++) {       /* X3 review: nth_osc's bound (S_NODE_CHILD_N's), not 64 */
         void *o = (void *)W(t, S_NODE_CHILDREN + 4u * c);
         if (!o) continue;
-        if (W(o, 0x10) == h) return k;
+        if (W(o, S_OBJ_HANDLE) == h) return k;
         if (obj_type(o) == TYPE_WT_OSC) k++;
     }
     return 0xFFu;
@@ -964,7 +965,7 @@ static const char *value_text(u8 *wd, u32 h, char *t) {
  * put at entry 0, what it now reads: index 0, its last-posted index (SLOT_STEP_LAST) and value 0. ENC_TURN posts when the
  * index moves off the last one and the new entry's value differs from SLOT_CUR (0x08173FE0..FFA), so right writes 1
  * (Analog), left nothing (already "Wavetable"); the model keeps its value until then. */
-#define STEP_INDEX 0xCu                       /* the step position's index (ENC_POS_SET: str r1, [r0, #0xc], 0x081742D4, S) */
+#define STEP_INDEX S_STEP_INDEX               /* the step position's index (ENC_POS_SET's store: str r1, [r0, #0xc]) */
 static void type_entry(u8 *wd) {
     u32 v = 0;
     if (H(wd, S_SLOT_KEY) != S_KEY_OSC_TYPE || !prop(W(wd, S_SLOT_HANDLE), S_KEY_OSC_TYPE, &v) || v <= 1u) return;
@@ -1029,10 +1030,10 @@ __attribute__((used, retain)) void an_value_text(void *label, const char *text) 
  * posts, only on a Type flip. */
 static u32 child_index(void *track, u32 h, u32 *index) {
     u32 n = W(track, S_NODE_CHILD_N), k = 0;
-    for (u32 c = 0; c < n && c < 0x244u; c++) {
+    for (u32 c = 0; c < n && c < S_NODE_CHILD_CAP; c++) {
         void *ch = (void *)W(track, S_NODE_CHILDREN + 4u * c);
         if (!ch || obj_type(ch) != TYPE_WT_OSC) continue;
-        if (W(ch, 0x10) == h) { *index = k; return 1; }
+        if (W(ch, S_OBJ_HANDLE) == h) { *index = k; return 1; }
         k++;
     }
     return 0;
@@ -1074,7 +1075,7 @@ static void page_tick(volatile An4 *a, void *view) {
     }
     for (u32 row = 0; row < 2u; row++)
         if (panes & (1u << row)) {                       /* stock's "child changed": that row refreshed, the shown row bound */
-            u32 ev[4] = {0xC3u, row_handle(view, row), 0, 0};
+            u32 ev[4] = {S_EV_ROW_REFRESH, row_handle(view, row), 0, 0};   /* P4: 0xC3 on 1.6.x, 0xC5 on 1.7.1 */
             FN(S_SYNTH_VIEW_NOTIFY, u32 (*)(void *, void *))(view, ev);
         }
 }
@@ -1165,7 +1166,7 @@ __attribute__((used, retain)) void an_view_tick(void *view, void *flags) {
         a->label_t = now;
         for (u32 o = 0; o < 2u; o++) {
             u32 h = row_handle(view, o);
-            if (!analog_osc(h)) continue;                   /* a Wavetable title is stock's (page_tick's 0xC3 refreshes it) */
+            if (!analog_osc(h)) continue;                   /* a Wavetable title is stock's (page_tick's EV_ROW_REFRESH refreshes it) */
             char t[TITLE_MAX + 1u];
             title_text(o, h, analog_osc(row_handle(view, 0)), t);
             slot_title(pane_title(view, o), t);
@@ -1360,7 +1361,7 @@ static void attr(void *params, const char *name, u32 v) {
  * the object being written (the save's snapshot copy, or the object a preset save hands the writer). */
 static int is_cell(void *object) { u32 t = obj_type(object); return t == DR_TYPE_CELL || t == DR_TYPE_CELL2; }
 static void dr_save(void *object, void *params) {
-    u32 h = W(object, 0x10);
+    u32 h = W(object, S_OBJ_HANDLE);
     volatile Dk4 *d = DK4;
     if (!dk_any(d) || dk_find(d, h) < 0 || !is_cell(object)) return;
     u8 v[DRUM_KNOBS];
@@ -1382,7 +1383,7 @@ static u32 get(void *params, const char *name, u32 dflt) {
 /* A pad read from a project or preset: its knobs (each clamped to the engine's range, a missing one at its default), or,
  * without bento_drum_engine (or with an engine this build has not), no entry (a stale one is cleared). */
 static void dr_load(void *params, void *object) {
-    u32 h = W(object, 0x10);
+    u32 h = W(object, S_OBJ_HANDLE);
     if (!h || !is_cell(object)) return;
     const DrEngine *g = params ? dr_engine(get(params, AT_DR_ENGINE, 0)) : 0;
     if (!g) {
@@ -1497,9 +1498,9 @@ static u32 count_oscs(void) {
         void *o = (void *)W(store, 4u * i);
         if (!o || obj_type(o) != S_TYPE_WAVETABLE) continue;
         u32 k = W(o, S_NODE_CHILD_N);
-        for (u32 c = 0; c < k && c < 0x244u; c++) {
+        for (u32 c = 0; c < k && c < S_NODE_CHILD_CAP; c++) {
             void *ch = (void *)W(o, S_NODE_CHILDREN + 4u * c);
-            if (ch && obj_type(ch) == TYPE_WT_OSC && analog_osc(W(ch, 0x10))) n++;
+            if (ch && obj_type(ch) == TYPE_WT_OSC && analog_osc(W(ch, S_OBJ_HANDLE))) n++;
         }
     }
     return n;

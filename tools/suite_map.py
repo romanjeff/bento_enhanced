@@ -47,6 +47,8 @@ RULES = [
     ("tools/addrmap/*", "none", False, "address-map research tools (bases/ holds their output)"),
     ("tools/ghidra-1.6.1/*", "none", False, "Ghidra scripts (research)"),
     ("tools/wt_dc.py", "none", False, "stand-alone wavetable DC tool"),
+    ("tools/test_build_identity.py", "none", False, "P0: builds the pinned images itself (not a firmware suite)"),
+    ("tools/build_identity.json", "none", False, "P0: the pinned image hashes (tools/test_build_identity.py)"),
     # the web patcher: its own suite, no firmware suite
     ("web/*", "web", False, "web patcher (tools/test_web_patch.py)"),
     ("tools/export_patch.py", "web", False, "web patch exporter"),

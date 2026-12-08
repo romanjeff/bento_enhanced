@@ -60,7 +60,13 @@ static void midi_note(u32 router, u32 type, u32 track, u32 note, u32 vel, u32 ti
 }
 /* The MIDI note of a hit. BE4.22 (note0): what the step's own Note On sent (m7_note0.c remembers it per slot and pad):
  * stock's drum note where the pad had an internal sound, else 0 (BE4.21: 0 after a 44). */
-#if defined(BE_OMIT_NOTE0) || defined(BE_NO_NOTE0)
+#if (defined(BE_OMIT_NOTE0) || defined(BE_NO_NOTE0)) && defined(BE_MSENT_DRUM_MAP)
+/* P2 (1.7.1, note0 left out): stock's note_route sends a stored note 0 on MIDI as the pad's drum note (pad <= 7: +0x2C,
+ * <= 15: +0x1C, else 0x34; build.py m7_engine_witness reads that map from stock's code). Without this the hits of a
+ * note-0 drum step went out as MIDI note 0 while the step itself went out as the drum note. */
+static u32 drum_note(u32 pad) { return pad <= 7u ? pad + 0x2Cu : pad <= 15u ? pad + 0x1Cu : 0x34u; }
+#define MSENT(x) ((x)->note ? (u32)(x)->note : drum_note((x)->pad))
+#elif defined(BE_OMIT_NOTE0) || defined(BE_NO_NOTE0)
 #define MSENT(x) ((x)->note)
 #else
 u32 m1_note0_sent(u32 track, u32 pad, u32 router);

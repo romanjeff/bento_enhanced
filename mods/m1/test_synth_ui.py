@@ -66,24 +66,43 @@ AN_ROW2 = [LEVEL, PITCH, SHAPE, TYPE, SYNC, FM12, FMATK, FMDEC]     # OSC2 Analo
 # B), so an Analog OSC2's row is the same whatever OSC1 is (BE4.43: Sub FM there)
 AN_ROW2_WT = [LEVEL, PITCH, SHAPE, TYPE, SYNC, FM12, FMATK, FMDEC]  # OSC2 Analog, OSC1 Wavetable: Sync 1>2 (J1), FM 1>2
 WT_CHILDREN = bytes.fromhex("0606080a0a09090b0b0c0d")           # a Wavetable track's children (stock's list)
-# stock 1.6.8's synth page, measured here on stock's code (rc33 implA p0/t5.py, probe2.py and this suite's runs):
-SLOT0, SLOT_STRIDE = 0x70, 0x468   # the row's 8 encoder widgets: view + SLOT0 + SLOT_STRIDE * slot
+# stock's synth page, measured here on stock's code (1.6.8: rc33 implA p0/t5.py, probe2.py and this suite's runs; P4 1.7.1: the
+# P4 review batches B4 / B5 and the implementer's decodes, M): typed per base, independently of the table (VIEW_* below)
+VIEW = {"stock_168": dict(SLOT_STRIDE=0x468, SHOWN_AT=0x2434, SHOWN=0x11D88, PANE_TITLE=(0x29C0, 0x2A30), PANE_LABEL=(0x3114, 0x3474),
+                          GRANULAR=(0x2E90, 0x31F0), PANE_HINT=(0x37BC, 0x3A9C), PANE=(0x3550, 0x3830), PENDING=0x2398,
+                          EV_BUILD=0xA8, EV_REFRESH=0xC3, EV_EDIT=0xD0, EV_TAP=0x7B, EV_SEL=0xA8, EV_BROWSE=0x3F,
+                          PRESS=(0x79, 0x7A), PRESS_POST=0x7C, HINT="Double-tap to load WAV", TRACK=0x11CD08),
+        # 1.7.1: the view's fields +0x40 (the encoder bar grew 8 slots x 8 B: SYNTH_VIEW_TICK / NOTIFY / CTOR masked diffs, M),
+        # the slot 0x470; the UI ids +2 (the notify tbb, the event handler's re-post movs r0, #0xd2 at 0x081680AC, the double
+        # tap 0x7D / 0xAA / 0x41); PENDING: the bar tick's add.w r4, r0, #0x23c0; adds r4, #0x14; ldr [r4, #4]! (0x08179730)
+        "stock_171": dict(SLOT_STRIDE=0x470, SHOWN_AT=0x2474, SHOWN=0x11DC8, PANE_TITLE=(0x2A00, 0x2A70), PANE_LABEL=(0x3154, 0x34B4),
+                          GRANULAR=(0x2ED0, 0x3230), PANE_HINT=(0x37FC, 0x3ADC), PANE=(0x3590, 0x3870), PENDING=0x23D8,
+                          EV_BUILD=0xAA, EV_REFRESH=0xC5, EV_EDIT=0xD2, EV_TAP=0x7D, EV_SEL=0xAA, EV_BROWSE=0x41,
+                          # the pane's press handler: cmp #0x7b / #0x7c, its posts 0x7E / 0x7F (WT_PANE_PAINT's masked diff, B4); the
+                          # hint string 0x0819C288; DEST_NAME's track handle ldr.w r2, [r2, #0xdb8] (view + 0x11CDB8, B6)
+                          PRESS=(0x7B, 0x7C), PRESS_POST=0x7E, HINT="Double-tap to load Wavetable", TRACK=0x11CDB8)}.get(S.module, {})
+SLOT0, SLOT_STRIDE = 0x70, VIEW.get("SLOT_STRIDE")   # the row's 8 encoder widgets: view + SLOT0 + SLOT_STRIDE * slot
 W_KEY, W_HANDLE = 0x9C, 0x34       # a widget's key (u16) and the object handle it edits (the 0xCF event's +4)
 W_VALUE, W_TITLE = 0xA8, 0x3C8     # its value and title labels (SLOT_TITLE targets: their text at +0x31)
 TEXT = 0x31                        # a label's text (SLOT_TITLE copies it there)
-SHOWN = 0x11D88                    # the shown row: byte view + [view + 0x2434] + SHOWN (SYNTH_ROW_BIND)
-PANE_TITLE = (0x29C0, 0x2A30)      # "WT1: <wav>" / "WT2: <wav>" (stock's '%s%.20s', not a PANE_TEXT site)
-PANE_LABEL = (0x3114, 0x3474)      # the "No WAV" labels (VIEW_NOWAV_LABEL, + 0x360): children of the Granular waveform
-GRANULAR = (0x2E90, 0x31F0)        # widget, hidden on the Wavetable page (measured: B2)
-PANE_HINT = (0x37BC, 0x3A9C)       # the "Double-tap to load WAV" hints
-PANE = (0x3550, 0x3830)            # the oscillator panes (rect (11,271,622,142) / (11,85,622,144), y up), class 0x081B6910
+SHOWN, SHOWN_AT = VIEW.get("SHOWN"), VIEW.get("SHOWN_AT")   # the shown row: byte view + [view + SHOWN_AT] + SHOWN (SYNTH_ROW_BIND)
+PANE_TITLE = VIEW.get("PANE_TITLE")  # "WT1: <wav>" / "WT2: <wav>" (stock's '%s%.20s', not a PANE_TEXT site)
+PANE_LABEL = VIEW.get("PANE_LABEL")  # the "No WAV" labels (VIEW_NOWAV_LABEL, + 0x360): children of the Granular waveform
+GRANULAR = VIEW.get("GRANULAR")      # widget, hidden on the Wavetable page (measured: B2)
+PANE_HINT = VIEW.get("PANE_HINT")    # the HINT hints (1.7.1: "... Wavetable")
+PANE = VIEW.get("PANE")              # the oscillator panes (rect (11,271,622,142) / (11,85,622,144), y up)
+EV_BUILD, EV_REFRESH, EV_EDIT = VIEW.get("EV_BUILD"), VIEW.get("EV_REFRESH"), VIEW.get("EV_EDIT")   # notify ids, the model edit
+EV_TAP, EV_SEL, EV_BROWSE = VIEW.get("EV_TAP"), VIEW.get("EV_SEL"), VIEW.get("EV_BROWSE")          # the pane double-tap's
+PRESS, PRESS_POST, HINT = VIEW.get("PRESS", (0, 0)), VIEW.get("PRESS_POST"), VIEW.get("HINT", "")      # the pane's own press, its hint
 PARENT, HIDDEN = 0x2C, 0x30        # a widget's parent and hidden byte (UI_POST, the paint walk)
 ORANGE, LIT = 0xF6, 0xF2           # stock's palette: the dial's pointer, a lit glyph
-ROW_BOX, PENDING = 0x38, 0x2398  # the widgets' container (view + ROW_BOX, its widgets from +0x38) and its pending encoder
+ROW_BOX, PENDING = 0x38, VIEW.get("PENDING")  # the widgets' container (view + ROW_BOX, its widgets from +0x38) and its pending encoder
                                    # deltas (+PENDING + 4 slot): its class's slot 0, from stock's view tick, hands each to the
                                    # widget's input (accumulate, map to the key's value, post 0xCF)
 # the synth area and the diag slice (synth_shared.h / diag_shared.h, typed independently)
-SA = S.EXT_POOL_END - 0xC000 if BUILT else 0                   # SYNTH_AREA: EXT_POOL_END - (0x4000 + 0x8000)
+SYNTH_BYTES = 0x1000 if S.module == "stock_171" else 0x8000   # P5: synth_shared.h SYNTH_BYTES per base (typed): 4 KB on 1.7.1
+SYNTH_TOTAL = 0x4000 + SYNTH_BYTES                              # the header's total (m4_synth.c ready compares it)
+SA = S.EXT_POOL_END - SYNTH_TOTAL if BUILT else 0               # SYNTH_AREA: EXT_POOL_END - (0x4000 + SYNTH_BYTES)
 CFG, D0L, TAKE = S.D2_SLICE + 0x1E0, S.D2_SLICE + 0xFE0, S.D2_SLICE + 0x1D8
 M7_MAGIC, DIAG_MAGIC = 0x37534542, 0x31474144
 MD = Cs(CS_ARCH_ARM, CS_MODE_THUMB | CS_MODE_MCLASS)
@@ -123,7 +142,7 @@ class Rig:
         self.h1, self.h2 = self.r32(self.w1 + 0x10), self.r32(self.w2 + 0x10)
         for o, t in zip((self.w1, self.w2), types):
             self.set(o, TYPE, t)
-        self.titles, self.posts, self.props, self.shows = [], [], [], []
+        self.titles, self.posts, self.props, self.shows, self.engines = [], [], [], [], []
         def title(uc, a, sz, _): self.titles.append((uc.reg_read(UC_ARM_REG_R0), self.e.text(uc.reg_read(UC_ARM_REG_R1), 40)))
         u.hook_add(UC_HOOK_CODE, title, begin=S.SLOT_TITLE, end=S.SLOT_TITLE)
         def post(uc, a, sz, _): self.posts.append(struct.unpack("<HHIIi", uc.mem_read(uc.reg_read(UC_ARM_REG_R1), 16)))
@@ -132,6 +151,7 @@ class Rig:
             sp = uc.reg_read(UC_ARM_REG_SP)
             self.props.append((uc.reg_read(UC_ARM_REG_R1), uc.reg_read(UC_ARM_REG_R2), uc.reg_read(UC_ARM_REG_R3),
                                struct.unpack("<h", uc.mem_read(sp, 2))[0]))
+            self.engines.append(uc.reg_read(UC_ARM_REG_R0))
             uc.reg_write(UC_ARM_REG_R0, 0); uc.reg_write(UC_ARM_REG_PC, uc.reg_read(UC_ARM_REG_LR))
         u.hook_add(UC_HOOK_CODE, setprop, begin=S.SET_PROPERTY, end=S.SET_PROPERTY)
         def ret0(uc, a, sz, _): uc.reg_write(UC_ARM_REG_R0, 0); uc.reg_write(UC_ARM_REG_PC, uc.reg_read(UC_ARM_REG_LR))
@@ -169,7 +189,7 @@ class Rig:
         if page:
             self.view = self.malloc(0x13000)
             self.call(S.SYNTH_VIEW_CTOR, self.view)
-            self.notify(0xA8)
+            self.notify(EV_BUILD)
 
     # ---- memory, calls
     def r32(self, a): return self.e.r(a)
@@ -180,7 +200,7 @@ class Rig:
     def take(self, gen=1, boot=1):
         """The M7 took the synth area: its header, stamped for M4 boot `boot`, and (BE4.47) its take word in the slice,
         which the M4 needs before it trusts the header (m4_synth.c ready)."""
-        self.u.mem_write(SA, struct.pack("<5I", M7_MAGIC, gen, 2, 0xC000, boot))
+        self.u.mem_write(SA, struct.pack("<5I", M7_MAGIC, gen, 2, SYNTH_TOTAL, boot))
         self.w32(TAKE, 0xA5 << 24 | 1)
     def call(self, fn, *args, count=80_000_000):
         try:
@@ -205,8 +225,18 @@ class Rig:
         return None
     def edit(self, h, key, value):
         """The model's 0xD0 edit (what stock's view posts for an encoder slot's 0xCF)."""
-        self.u.mem_write(EV, struct.pack("<HHIIi", 0xD0, 0, h, key, value))
+        self.u.mem_write(EV, struct.pack("<HHIIi", EV_EDIT, 0, h, key, value))
         self.call(S.MODEL_CHILD_EDIT, S.MODEL, EV)
+
+    def engine_slot(self):
+        """Where stock's own edit (MODEL_CHILD_EDIT) loads SET_PROPERTY's engine from ("ldr r0, =slot; ldr r0, [r0]" before
+        the bl), read from its code, not from the table: P4 review (ENGINE_PTR at 1.6.8's value passed every suite, the rig
+        recorded no r0)."""
+        ins = list(MD.disasm(STOCK[S.MODEL_CHILD_EDIT - BASE:S.MODEL_CHILD_EDIT - BASE + 0x200], S.MODEL_CHILD_EDIT))
+        for j in range(2, len(ins)):
+            if ins[j].mnemonic == "bl" and int(ins[j].op_str[1:], 16) == S.SET_PROPERTY and ins[j - 1].op_str == "r0, [r0]":
+                return word(STOCK, ((ins[j - 2].address + 4) & ~3) + int(ins[j - 2].op_str.split("#")[-1].rstrip("]"), 0))
+        raise AssertionError("MODEL_CHILD_EDIT: no ldr r0, =X; ldr r0, [r0]; bl SET_PROPERTY")
 
     # ---- stock's page
     def notify(self, code, a=0):
@@ -222,7 +252,7 @@ class Rig:
     def rows(self): return [[self.h16(self.view + S.SYNTH_VIEW_KEYS + 16 * r + 2 * i) for i in range(8)] for r in range(2)]
     def show_row(self, row):
         """Select the shown row (as the page's row buttons do) and let stock refresh and bind it."""
-        self.u.mem_write(self.view + self.r32(self.view + 0x2434) + SHOWN, bytes([row]))
+        self.u.mem_write(self.view + self.r32(self.view + SHOWN_AT) + SHOWN, bytes([row]))
         self.call(S.SYNTH_ROW_SHOW, self.view)
     def widget(self, slot): return self.view + SLOT0 + SLOT_STRIDE * slot
     def widgets(self):
@@ -237,7 +267,7 @@ class Rig:
         self.posts.clear()
         self.w32(self.view + ROW_BOX + PENDING + 4 * slot, delta)
         self.tick()
-        return [(h, k, v) for c, _, h, k, v in self.posts if c == 0xD0]
+        return [(h, k, v) for c, _, h, k, v in self.posts if c == EV_EDIT]
     # ---- identity
     def visible(self, a):
         """No hidden byte from the widget up its parent chain (stock's paint walk skips a hidden child and its subtree)."""
@@ -323,22 +353,25 @@ class Sites(unittest.TestCase):
         """BE4.40: no menu entry (A3-A5: the menu has its 8 cells), no edit hook (A9: the view's event slot is stock's, edits
         of our keys go 0xCF -> 0xD0 -> set_property), and without the drums no XML, value or handle hook (X1-X3, H1-H3)."""
         for site in ("MENU_CELL", "MENU_COUNT", "MENU_VT_SLOT", "SYNTH_VIEW_EV_SLOT"):
+            if not S.has(site):                    # P4: 1.7.1 has no reviewed menu table entries (BE4.22's menu is gone)
+                continue
             a = getattr(S, site)
             self.assertTrue(same(a, 20 if site == "MENU_CELL" else 2 if site == "MENU_COUNT" else 4), site)
         self.assertEqual(word(IMG, S.SYNTH_VIEW_EV_SLOT), S.SYNTH_VIEW_EVENT | 1)
         self.assertEqual(IMG[S.MENU_COUNT - BASE:S.MENU_COUNT - BASE + 2], bytes.fromhex("0823"), "movs r3, #8")
         if not DRUMS:
             for site in ("INST_SAVE_SITE", "INST_LOAD", "CONTEXT_GET", "OBJ_CTOR", "NODE_VT_CLONE", "NODE_VT_DESTROY"):
-                self.assertTrue(same(getattr(S, site)), site)
+                if S.has(site):                    # P4: the drums' sites are not reviewed on 1.7.1 (drums left out there)
+                    self.assertTrue(same(getattr(S, site)), site)
         for gone in ("an_menu_event", "an_view_event", "an_context", "synth_keys"):
             self.assertNotIn(gone, SYM)
 
     def test_the_texts_stock_passes_at_the_pane_sites(self):
-        """Two texts reach the six sites: "No WAV" (the labels, 2 / 4) and "Double-tap to load WAV" (the hints, 1 / 3 / 5 / 6);
+        """Two texts reach the six sites: "No WAV" (the labels, 2 / 4) and HINT (the hints, 1 / 3 / 5 / 6);
         stock's "Loading..." is set at a site of its own (not patched)."""
-        got = {i: STOCK[text_at(getattr(S, f"PANE_TEXT_{i}")) - BASE:][:24].split(b"\0")[0] for i in range(1, 7)}
+        got = {i: STOCK[text_at(getattr(S, f"PANE_TEXT_{i}")) - BASE:][:40].split(b"\0")[0] for i in range(1, 7)}
         self.assertEqual({i for i, t in got.items() if t == b"No WAV"}, {2, 4})
-        self.assertEqual({i for i, t in got.items() if t == b"Double-tap to load WAV"}, {1, 3, 5, 6})
+        self.assertEqual({i for i, t in got.items() if t == HINT.encode()}, {1, 3, 5, 6})
         self.assertEqual(text_at(S.PANE_TEXT_2), S.STR_NO_WAV)
 
     def test_t0_strings(self):
@@ -366,7 +399,7 @@ class Disabled(unittest.TestCase):
         self.assertEqual(r.rows(), [STOCK_ROW] * 2, "stock's rows: no Type, no Analog layout")
         self.assertEqual(r.shows, [], "no refresh of ours")
         self.assertEqual(r.wtitle(2), "Position")
-        self.assertEqual(r.hints(), ["Double-tap to load WAV"] * 2)
+        self.assertEqual(r.hints(), [HINT] * 2)
         self.assertEqual(r.titles_(), ["WT1: ", "WT2: "])
 
 
@@ -540,7 +573,10 @@ class Heal(unittest.TestCase):
         r.set(r.w2, FMATK, 20); r.set(r.w2, FMDEC, 40)
         r.edit(r.h2, TYPE, 1)
         self.assertEqual([(k, v, i) for _, k, v, i in r.props], [(TYPE, 1, 1)], "stock's edit: Type alone")
+        eng = r.malloc(0x1000)                       # P4 review: the engine stock's own edit passes (the rig's is 0): a
+        r.w32(r.engine_slot(), eng); r.engines.clear()   # mapped, zeroed object, so a wrong ENGINE_PTR reads another word
         r.props.clear(); r.tick()
+        self.assertEqual(set(r.engines), {eng}, "SET_PROPERTY's r0: the engine stock's own edit passes")
         th = r.r32(r.track + 0x10)
         self.assertEqual(r.props, [(th, SHAPE, 100, 1), (th, SYNC, 1, 1), (th, GLIDE, 0, 1), (th, SUBFM, 700, 1),
                                    (th, FM12, 333, 1), (th, FMATK, 20, 1), (th, FMDEC, 40, 1)])
@@ -585,7 +621,7 @@ class Defensive(unittest.TestCase):
             with self.subTest(type=t):
                 r = Rig(types=(t, t)); r.tick(); r.tick()
                 self.assertEqual(r.rows(), [WT_ROW1, WT_ROW2])
-                self.assertEqual(r.hints(), ["Double-tap to load WAV"] * 2)
+                self.assertEqual(r.hints(), [HINT] * 2)
                 self.assertEqual(r.titles_(), ["OSC1: ", "OSC2: "])
                 self.assertEqual(r.paint(0), 0, "no dial")
                 self.assertIn(" oscs=0 ", r.black_box())
@@ -599,7 +635,7 @@ class Defensive(unittest.TestCase):
                 r = Rig(types=(1, 1), page=False)
                 for o in (r.w1, r.w2):
                     r.set(o, SHAPE, shape); r.set(o, SYNC, sync); r.set(o, GLIDE, glide)
-                r.view = r.malloc(0x13000); r.call(S.SYNTH_VIEW_CTOR, r.view); r.notify(0xA8)
+                r.view = r.malloc(0x13000); r.call(S.SYNTH_VIEW_CTOR, r.view); r.notify(EV_BUILD)
                 r.tick(); r.tick()
                 self.assertEqual(r.rows(), [AN_ROW1, AN_ROW2])
                 self.assertEqual(r.wvalue(2), "Sine" if shape < 0 else "Pulse 8%", "V1 reads the clamped Shape (P3 Q3: 0 sine)")
@@ -621,7 +657,7 @@ class Defensive(unittest.TestCase):
                 r = Rig(types=(1, 1), page=False)
                 for o in (r.w1, r.w2):
                     r.set(o, SUBFM, amt); r.set(o, FM12, amt)
-                r.view = r.malloc(0x13000); r.call(S.SYNTH_VIEW_CTOR, r.view); r.notify(0xA8)
+                r.view = r.malloc(0x13000); r.call(S.SYNTH_VIEW_CTOR, r.view); r.notify(EV_BUILD)
                 r.tick(); r.tick()
                 self.assertEqual(r.wvalue(5), want_amt, "OSC1")
                 r.show_row(1)
@@ -641,7 +677,7 @@ class Defensive(unittest.TestCase):
                 r = Rig(types=(1, 1), page=False)
                 for o in (r.w1, r.w2):
                     r.set(o, FMATK, v); r.set(o, FMDEC, v)
-                r.view = r.malloc(0x13000); r.call(S.SYNTH_VIEW_CTOR, r.view); r.notify(0xA8)
+                r.view = r.malloc(0x13000); r.call(S.SYNTH_VIEW_CTOR, r.view); r.notify(EV_BUILD)
                 r.tick(); r.tick()
                 self.assertEqual((r.wvalue(6), r.wvalue(7)), (atk, dec), "OSC1")
                 r.show_row(1)
@@ -661,7 +697,7 @@ class Defensive(unittest.TestCase):
                 self.assertEqual(r.rows()[0], WT_ROW1)
                 self.assertEqual((r.wtitle(3), r.wvalue(3)), ("Type", "Wavetable"))
                 self.assertEqual(r.prop(r.w1, TYPE), t)
-                self.assertEqual([p for p in r.posts if p[0] == 0xD0], [])
+                self.assertEqual([p for p in r.posts if p[0] == EV_EDIT], [])
                 r.show_row(2); r.tick()
                 self.assertNotEqual(r.widgets()[3][0], TYPE, "row 2's slot 3 is not Type: left alone")
                 self.assertNotEqual(r.wvalue(3), "Wavetable")
@@ -674,7 +710,7 @@ class Panes(unittest.TestCase):
         for types in ((1, 0), (0, 1), (1, 1), (0, 0)):
             with self.subTest(types=types):
                 r = Rig(types=types); r.tick()
-                self.assertEqual(r.hints(), ["" if t else "Double-tap to load WAV" for t in types], "stock's row refresh, A7")
+                self.assertEqual(r.hints(), ["" if t else HINT for t in types], "stock's row refresh, A7")
                 self.assertNotIn("Analog", r.text(r.view + PANE_LABEL[0]) + r.text(r.view + PANE_LABEL[1]), "T2")
 
     def test_the_hint_sites_per_pane(self):
@@ -685,7 +721,7 @@ class Panes(unittest.TestCase):
             for slot in (PANE_HINT[pane], PANE_LABEL[pane]):
                 with self.subTest(pane=pane, slot=hex(slot)):
                     r.call(SYM["an_pane_text"], r.view + slot, STR_DOUBLE_TAP)
-                    self.assertEqual(r.text(r.view + slot), "" if analog and slot == PANE_HINT[pane] else "Double-tap to load WAV")
+                    self.assertEqual(r.text(r.view + slot), "" if analog and slot == PANE_HINT[pane] else HINT)
         r.call(SYM["an_pane_text"], STRS + 0x400, S.STR_NO_WAV)
         self.assertEqual(r.e.text(STRS + 0x400 + TEXT), "No WAV", "not a pane of a synth view: stock's text")
 
@@ -699,8 +735,8 @@ class Panes(unittest.TestCase):
                 r.view = r.malloc(0x13000); r.call(S.SYNTH_VIEW_CTOR, r.view)
                 for i, h in enumerate(stale):
                     r.w32(r.view + S.SYNTH_VIEW_HANDLES + 4 * i, h)
-                r.notify(0xA8); r.tick()
-                self.assertEqual(r.hints(), ["" if t else "Double-tap to load WAV" for t in types])
+                r.notify(EV_BUILD); r.tick()
+                self.assertEqual(r.hints(), ["" if t else HINT for t in types])
                 self.assertEqual([t.split("  ")[0] for t in r.titles_()],
                                  [f"OSC{i + 1}: Analog" if t else f"OSC{i + 1}: " for i, t in enumerate(types)])
 
@@ -721,7 +757,7 @@ class Titles(unittest.TestCase):
         says so (W1: stock keeps it and plays it again as Wavetable); within SLOT_TITLE's 31 characters."""
         r = Rig(types=(1, 0), page=False)
         r.wavs = {r.h1: "Basic Shapes.wav", r.h2: "Vocal Formants.wav"}
-        r.view = r.malloc(0x13000); r.call(S.SYNTH_VIEW_CTOR, r.view); r.notify(0xA8); r.tick()
+        r.view = r.malloc(0x13000); r.call(S.SYNTH_VIEW_CTOR, r.view); r.notify(EV_BUILD); r.tick()
         self.assertEqual(r.titles_(), ["OSC1: Analog +WAV DSP 0%", "OSC2: Vocal Formants"])
         r.edit(r.h1, TYPE, 0); r.tick()
         self.assertEqual(r.titles_()[0], "OSC1: Basic Shapes", "stock's title again (it drops the extension)")
@@ -741,7 +777,7 @@ class Titles(unittest.TestCase):
             r = Rig(types=(1, 0), page=False)
             if wav:
                 r.wavs = {r.h1: "x.wav"}
-            r.view = r.malloc(0x13000); r.call(S.SYNTH_VIEW_CTOR, r.view); r.notify(0xA8); r.tick()
+            r.view = r.malloc(0x13000); r.call(S.SYNTH_VIEW_CTOR, r.view); r.notify(EV_BUILD); r.tick()
             seen, total, over, t = 1000, 600000, 0, 2000
             Indicator.load(None, r, seen, total, over); Indicator.run_tick(None, r, t)
             for (pm, o), want in zip(((630, 0), (1000, 0), (630, 1), (1000, 1)), forms):
@@ -762,7 +798,7 @@ class Titles(unittest.TestCase):
                 r.u.mem_write(r.view + PANE_TITLE[1] + TEXT, b"x\0")
                 r.w32(r.view + S.SYNTH_VIEW_HANDLES, r.h2 if stale == "h2" else 0)   # row 0: an Analog one / none
                 r.title_hits.clear()
-                r.notify(0xC3, r.h2)
+                r.notify(EV_REFRESH, r.h2)
                 self.assertIn(r.view + PANE_TITLE[1], r.title_hits, "through PANE_TITLE_SITE")
                 self.assertEqual(r.titles_()[1], want)
 
@@ -1001,11 +1037,11 @@ class Dial(unittest.TestCase):
         r = Rig(types=(1, 0)); r.tick(); r.paint(0, full=1)
         p = r.view + PANE[0]
         press = r.r32(r.r32(p) + 0x30)                          # the pane class's slot 12 (stock's press, 0x0818477D)
-        r.u.mem_write(EV, struct.pack("<HHIII", 0x79, 0, 0, 0, 0)); r.call(press, p, EV)
+        r.u.mem_write(EV, struct.pack("<HHIII", PRESS[0], 0, 0, 0, 0)); r.call(press, p, EV)
         r.ms(r.now() + 40); r.paint(0)
         g, c = r.glass(0)
         self.assertTrue((g == ORANGE).all(), "pressed: stock's highlight")
-        r.u.mem_write(EV, struct.pack("<HHIII", 0x7A, 0, 0, 0, 0)); r.call(press, p, EV)
+        r.u.mem_write(EV, struct.pack("<HHIII", PRESS[1], 0, 0, 0, 0)); r.call(press, p, EV)
         r.ms(r.now() + 40); r.paint(0)
         g, c = r.glass(0)
         self.assertLess((g == ORANGE).sum(), g.size // 20, "released: the dial again")
@@ -1067,11 +1103,11 @@ class Dial(unittest.TestCase):
         lines, dirty = self.wav_frames(r, 1)
         for _ in range(20):
             r.paint(1)
-        r.notify(0xA8)
+        r.notify(EV_BUILD)
         self.assertEqual(bytes(r.u.mem_read(r.view + PANE[0] + 0x31, 2)), b"\1\1", "full and partial asked")
         self.assertEqual(dirty(1), [1] * 16)
         r = Rig(types=(0, 0)); r.tick(); r.paint(0, full=1); r.asked()
-        r.notify(0xA8)
+        r.notify(EV_BUILD)
         self.assertEqual(r.u.mem_read(r.view + PANE[0] + 0x31, 1)[0], 0, "no dial: no full repaint (the build's own partial)")
 
     def test_the_glyphs_read_as_the_sound(self):
@@ -1195,13 +1231,28 @@ class ValueTexts(unittest.TestCase):
         r = Rig(types=(1, 0)); r.set(r.w1, SHAPE, 64); r.tick()
         r.show_row(1); r.show_row(0)
         self.assertEqual(r.wvalue(2), "Saw>Sq 40%")
-        r.notify(0xC3, r.h1)
+        r.notify(EV_REFRESH, r.h1)
         self.assertEqual(r.wvalue(2), "Saw>Sq 40%")
         r = Rig(types=(7, 0)); r.tick()
         r.show_row(1); r.show_row(0)
         self.assertEqual(r.wvalue(3), "Wavetable")
         r.show_row(2)
         self.assertNotIn(r.wvalue(3), ("Wavetable", "Saw>Sq 40%"), "row 2's widgets are stock's")
+
+    def test_row_1_shows_osc2s_text(self):
+        """P4 review (mutation W SYNTH_SHOWN_ROW / SYNTH_VIEW_SHOWN at 1.6.8's values survived with the witness off): only
+        row 0 was checked, where a wrong shown-row read still lands on row 0. OSC2's row (1) on its own bind shows OSC2's
+        Shape, row 0 OSC1's, through stock's row bind alone (no tick in between)."""
+        r = Rig(types=(1, 1)); r.set(r.w1, SHAPE, 0); r.set(r.w2, SHAPE, 64); r.tick()
+        r.show_row(1)
+        self.assertEqual(r.wvalue(2), "Saw>Sq 40%", "row 1: OSC2's Shape")
+        r.show_row(0)
+        self.assertEqual(r.wvalue(2), "Sine", "row 0: OSC1's Shape")
+        r = Rig(types=(0, 1)); r.set(r.w2, SHAPE, 64); r.tick()
+        r.show_row(1)
+        self.assertEqual(r.wvalue(2), "Saw>Sq 40%", "row 1 with a Wavetable OSC1")
+        r.show_row(0)
+        self.assertEqual(r.wvalue(2), "0", "row 0: stock's Position")
 
     def test_an_out_of_range_type_turns_from_what_it_shows(self):
         """Review rev_m4_1 (Y1): stock's two-label widget kept Type 7 / -1 at its last entry ('Analog'): right did nothing
@@ -1251,19 +1302,19 @@ class Browse(unittest.TestCase):
         for idx, h, analog in ((0, r.h1, True), (1, r.h2, False)):
             with self.subTest(osc=idx):
                 r.posts.clear()
-                r.u.mem_write(EV, struct.pack("<HHIII", 0x7B, 0, 0, idx, 0))
+                r.u.mem_write(EV, struct.pack("<HHIII", EV_TAP, 0, 0, idx, 0))
                 r.call(S.SYNTH_VIEW_EVENT, r.view, EV)
                 codes = [(c, a) for c, _, a, _, _ in r.posts]
-                self.assertEqual(codes[0], (0xA8, h), "selected either way")
-                self.assertEqual(any(c == 0x3F for c, _ in codes), not analog)
+                self.assertEqual(codes[0], (EV_SEL, h), "selected either way")
+                self.assertEqual(any(c == EV_BROWSE for c, _ in codes), not analog)
         self.assertIn(" browse_blocked=1", r.black_box())
 
     def test_the_press_is_stocks(self):
         """The pane's own press (0x79: highlight, 0x7C {osc}) is not touched."""
         r = Rig(types=(1, 0)); r.tick(); r.posts.clear()
-        r.u.mem_write(EV, struct.pack("<HHIII", 0x79, 0, 0, 0, 0))
+        r.u.mem_write(EV, struct.pack("<HHIII", PRESS[0], 0, 0, 0, 0))
         r.call(r.r32(r.r32(r.view + PANE[0]) + 0x30), r.view + PANE[0], EV)
-        self.assertEqual({(c, a) for c, _, a, _, _ in r.posts}, {(0x7C, r.h1)}, "(UI_POST logs each level it climbs)")
+        self.assertEqual({(c, a) for c, _, a, _, _ in r.posts}, {(PRESS_POST, r.h1)}, "(UI_POST logs each level it climbs)")
 
 
 @unittest.skipUnless(HAVE, "no analog group in this image (or BE_DISABLE=analog)")
@@ -1273,7 +1324,7 @@ class DestNames(unittest.TestCase):
     def test_mod_destination_names(self):
         r = Rig(page=False)
         view = r.malloc(0x120000)
-        r.w32(view + 0x11CD08, r.r32(r.track + 0x10))     # the view's track (DEST_NAME's own-track case, 0x08159A84..90)
+        r.w32(view + VIEW["TRACK"], r.r32(r.track + 0x10))   # the view's track (DEST_NAME's own-track case, 0x08159A84..90)
         got = []
         for h in (r.h1, r.h2):
             for key in (LEVEL, PITCH, POSITION):
@@ -1335,7 +1386,7 @@ class BlackBox(unittest.TestCase):
         """BE4.47 R1: the generation and boot numbers are 1 on every boot, so a header the last run left in SDRAM matches
         them; without this boot's take word (zeroed at every reset) the M4 neither trusts it nor writes the area."""
         r = Rig(types=(1, 0), area=False)
-        r.u.mem_write(SA, struct.pack("<5I", M7_MAGIC, 1, 2, 0xC000, 1))   # stamped "for this boot", by the last run
+        r.u.mem_write(SA, struct.pack("<5I", M7_MAGIC, 1, 2, SYNTH_TOTAL, 1))   # stamped "for this boot", by the last run
         self.assertIn("ANALOG area not taken", r.black_box())
         r.w32(TAKE, 0xA5 << 24 | 1)
         self.assertIn("ANALOG gen=1", r.black_box(), "with the take word: ready")

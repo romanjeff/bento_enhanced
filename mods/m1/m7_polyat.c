@@ -213,7 +213,7 @@ _Static_assert(sizeof(Region) <= M1_REGION_BYTES, "region larger than the M4 all
  * wasn't masked already, and a call landing in that loop must not match the old generation and
  * use a half-zeroed region. It zeroes as well, as it does for a new generation. */
 /* S6a: on a base with the synth groups the one reservation also takes the synth area below the Region
- * (synth_shared.h): 48 KB, and only while the pool keeps SYNTH_POOL_MARGIN (running it out hangs the M7).
+ * (synth_shared.h): SYNTH_TOTAL (48 KB on 1.6.x, 20 KB on 1.7.1), and only while the pool keeps SYNTH_POOL_MARGIN (running it out hangs the M7).
  * When the pool has less than that, the Region alone is taken, as v4.10 did (review 2026-11-08: the poly cap,
  * curves and Note Mod must not go off because of the synths), and SYNTH_TAKE says so for the black box.
  * A second, separate reserver would see a pool end that is neither the pool's nor ours and leave the
@@ -234,7 +234,7 @@ __attribute__((noinline)) static int region_reserve(void) {
         if (full) {
             /* BE4.47 review: under the same mask as the pool end that makes the area ours, its header's magic goes, so
              * no render hook (dsp/ area_ok: magic and pool end) can take a header the last run left in SDRAM for this
-             * boot's. The 32 KB zeroing itself (synth_take) runs later, unmasked, from region() after the Region's. */
+             * boot's. The area's zeroing (SYNTH_BYTES) (synth_take) runs later, unmasked, from region() after the Region's. */
             ((volatile SaM7 *)SA(SA_M7))->magic = 0;
             __asm volatile("dsb" ::: "memory");
         } else if (left >= SYNTH_TOTAL) {

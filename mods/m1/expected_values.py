@@ -80,6 +80,35 @@ STOCK_161 = dict(
     ROOT_HANDLE=0x0C, VOICE_WT1=0x7A4, VOICE_WT2=0x994, VOICE_SUB=0x4C, OSC_KERNEL=0x10C,   # WT root ctor 0x0809BF20
     ACT_INST_FIRST=0x1023,         # menu table 0x081981F8 cell 0 (cells 0..7 = 0x1023..0x102A)
     VIEW_NOWAV_LABEL=0x3114,       # page builder 0x0815E124: add.w r6,r0,#0x3100; adds r6,#0x14 -> "No WAV" (0x0815E1AE)
+    # P3 (docs/plan-171-port.md): the step code's view fields / slot geometry / keys, from the v3.72 C literals; each also
+    # read back from stock's code at every build (step_witness.py derive, which agrees on all three bases)
+    DRUM_V_CONTAINER=0x113dc,
+    DRUM_V_TAB=0x113e0,
+    DRUM_V_SEQ=0x113e4,
+    DRUM_V_FIRST=0x113f4,
+    DRUM_V_PAD=0x11400,
+    DRUM_V_STEP_OFFSET=0x11404,
+    DRUM_V_HELD=0x11420,
+    DRUM_V_DEF_VEL=0x114c0,
+    DRUM_V_DEF_PROB=0x114c4,
+    DRUM_V_DEF_OFFSET=0x114c8,
+    DRUM_BAR=0xebf0,
+    BAR_SLOT0=0x38,
+    SLOT_STRIDE=0x468,
+    SLOT_TEXT_OVR=0x2c8,
+    SLOT_TITLE_OFF=0x3c8,
+    PIANO_BAR=0x55f0,
+    PIANO_V_NOTE_CTX=0x11cd00,
+    PIANO_SEL=0x122d28,
+    PIANO_V_SEQMODE=0x125dac,
+    PIANO_SLOT_CTX=0x11bca0,
+    PIANO_SLOT_KEYS=0x11bcc0,
+    PIANO_SLOT_VALS=0x11bcd0,
+    CLAIM_TOP=0x1f3,
+    KEY_MIDI_PORT=0xf,
+    KEY_MIDI_CH=0x10,
+    # P4: analog's names (1.6.8 and later)
+    OSC_DETUNE_MILLI=None, OSC_OCTAVES=None, OSC_PITCH_PARAM=None, OSC_NOTE=None, OSC_POSITION_PARAM=None, OSC_LEVEL_PARAM=None, OSC_SMOOTH=None, OSC_MOVING=None, OSC_RATE_DIV=None, OSC_POSITION=None, OSC_RATE=None, OSC_RESET_FLAG=None, OSC_KFRAC=None, OSC_KIDX=None, OSC_KLEN=None, PARAM_ORDER=None, PARAM_COUNT=None, PARAM_CACHE=None, SUB_DETUNE=None, SUB_FINE_MILLI=None, SUB_NOTE=None, SUB_PITCH_PARAM=None, SUB_OCT_DIV=None, SUB_PW_PARAM=None, SUB_CORE=None, VOICE_OSC1_PTR=None, MSG_KEY=None, MSG_VALUE=None, OBJ_HANDLE=None, STEP_INDEX=None, TYPE_WT_OSC=None, EV_ROW_REFRESH=None, EV_SYN_BUILD=None, EV_ROW_SHOW=None, EV_PANE_TAP=None, EV_SEL_OSC=None, EV_WT_BROWSE=None, EV_MX_ROUTE=None,
 )
 
 # 1.6.8: only what was measured in the 1.6.8 image by someone other than the generator's mapping.
@@ -264,9 +293,236 @@ STOCK_168 = {**dict.fromkeys(STOCK_161, None), **dict(
     MXV_TYPE=0x8AC4C,             # MX_BUILD: strb.w r0,[r6,#0xc4c] (r6 = view + 0x8a000) after the context's type (0x0814E8D0)
     MXV_SRC_LIST=0x8ACC8,         # MX_BUILD's Wavetable case: str.w r2,[r3,#0xcc8] (0x0814ECFC); MX_EDIT ldr.w [r3,#0xcc8] (0x0814DC56)
     MXV_SRC_N=0x8AC4E,            # the same case: strb.w r2,[r3,#0xc4e] (0x0814ED02); MX_EDIT ldrb.w [r2,#0xc4e] (0x0814DC30)
+    # P3: the step code's view fields etc. (the BE4.47 C literals; step_witness.py derive measures the same in 1.6.8's code)
+    DRUM_V_CONTAINER=0x113dc,
+    DRUM_V_TAB=0x113e0,
+    DRUM_V_SEQ=0x113e4,
+    DRUM_V_FIRST=0x113f4,
+    DRUM_V_PAD=0x11400,
+    DRUM_V_STEP_OFFSET=0x11404,
+    DRUM_V_HELD=0x11420,
+    DRUM_V_DEF_VEL=0x114c0,
+    DRUM_V_DEF_PROB=0x114c4,
+    DRUM_V_DEF_OFFSET=0x114c8,
+    DRUM_BAR=0xebf0,
+    BAR_SLOT0=0x38,
+    SLOT_STRIDE=0x468,
+    SLOT_TEXT_OVR=0x2c8,
+    SLOT_TITLE_OFF=0x3c8,
+    PIANO_BAR=0x55f0,
+    PIANO_V_NOTE_CTX=0x11cd00,
+    PIANO_SEL=0x122d28,
+    PIANO_V_SEQMODE=0x125dac,
+    PIANO_SLOT_CTX=0x11bca0,
+    PIANO_SLOT_KEYS=0x11bcc0,
+    PIANO_SLOT_VALS=0x11bcd0,
+    CLAIM_TOP=0x1f2,
+    KEY_MIDI_PORT=0xf,
+    KEY_MIDI_CH=0x10,
+    # P4: analog's stock field offsets / ids as names (BE4.46's literals; synth_witness.py measures the same in 1.6.8's code)
+    OSC_DETUNE_MILLI=0xc, OSC_OCTAVES=0x4, OSC_PITCH_PARAM=0x70, OSC_NOTE=0x10, OSC_POSITION_PARAM=0x30, OSC_LEVEL_PARAM=0xb0, OSC_SMOOTH=0xf8, OSC_MOVING=0x104, OSC_RATE_DIV=0x108, OSC_POSITION=0x20, OSC_RATE=0x1e8, OSC_RESET_FLAG=0x1ed, OSC_KFRAC=0x1cc, OSC_KIDX=0x1d0, OSC_KLEN=0x1e0, PARAM_ORDER=0x28, PARAM_COUNT=0x30, PARAM_CACHE=0x3c, SUB_DETUNE=0x4, SUB_FINE_MILLI=0xc, SUB_NOTE=0x10, SUB_PITCH_PARAM=0x84, SUB_OCT_DIV=0xdc, SUB_PW_PARAM=0xe4, SUB_CORE=0x20, VOICE_OSC1_PTR=0x178, MSG_KEY=0xc, MSG_VALUE=0x10, OBJ_HANDLE=0x10, STEP_INDEX=0xc, TYPE_WT_OSC=0x6, EV_ROW_REFRESH=0xc3, EV_SYN_BUILD=0xa8, EV_ROW_SHOW=0xc4, EV_PANE_TAP=0x7b, EV_SEL_OSC=0xa8, EV_WT_BROWSE=0x3f, EV_MX_ROUTE=0xd1,
 )}
 
-EXPECTED = {"stock_161": STOCK_161, "stock_168": STOCK_168}
+# P0 (docs/plan-171-port.md, 2026-12-05): what the black box (core + bbox) reads on 1.7.1, each from the 1.7.1 code that uses it
+# (scratch evidence/171/p0: diag-probes, events; each re-measured by a skeptic). Only measured entries: a name missing here
+# is not reviewed for 1.7.1 (gen_table.py marks it REVIEW).
+STOCK_171 = dict(
+    LOAD_RING_VALUES=0x8,         # load ring code 0x080588A0 (= 1.6.8 0x08056EC0): vstr [lr + 4*(idx&0xFF), #8] 0x08058914
+    LOAD_RING_IDX=0x408,          # same code: ldr/str.w [lr,#0x408] 0x080588FC/0x08058918
+    LOAD_RING_START=0x414,        # same code: ldr.w [r0,#0x414] 0x080588A2, str.w 0x080588B8
+    LINK_TX=0x190,                # CTRL_LINK 0x2401F510 tx 0x080844E0: ldr/str [r4,#0x190] 0x0808451E/26
+    LINK_RX=0x194,                # rx 0x08084260: ldr/str [r5,#0x194] 0x08084288/92
+    LINK_BAD=0x19C,               # rx: ldr/str [r5,#0x19c] 0x080842A8/B4
+    LINK_VERSION=0x1A2,           # rx: strh.w [r5,#0x1a2] 0x0808429C
+    SPI_STATE=0x81,               # HAL_SPI_TransmitReceive_DMA 0x0804A480 on SPI1_HANDLE 0x2401FEA0: ldrb.w/strb.w [ip,#0x81]
+    PASS_TIMER_LAST=0x4,          # 0x08059CEA str r3,[r2,#4], r2 = PASS_TIMER 0x2401F358
+    AUDIO_BLOCK_WRONG_HALF=0x4,   # main audio loop 0x08091E40, block stats in sb: ldr/str [sb,#4] 0x080921EA/F0
+    AUDIO_BLOCK_HEAD=0xC,         # ldr.w [sb,#0xc] 0x0809205A/64, str.w 0x080921A4
+    AUDIO_BLOCK_HEAD_WRONG=0x18,  # ldr/str [sb,#0x18] 0x080921F8/0x08092202
+    AUDIO_GAP_MAX=0x8,            # gap stats 0x2401F6D8: ldr/str [r1,#8] 0x08092024/2A
+    AUDIO_GAP_UNDER=0xC,          # [r2,#0xc] 0x08092036/3A
+    AUDIO_GAP_OVER=0x10,          # [r2,#0x10] 0x08092212/16
+    AUDIO_GAP_TIMEOUTS=0x14,      # [r2,#0x14] 0x08092246/4A
+    AUDIO_GAP_POLLS=0x18,         # [r3,#0x18] 0x080921C0/C8
+    AUDIO_GAP_WAITS=0x1C,         # [r3,#0x1c] 0x080921BA/BE
+    EV_PAD_PRESS=0xAC,            # pad receiver movs r3,#0xac at 0x080910FA; cmp #0xac 0x0809A6C0; pad router tbh case
+    EV_PAD_RELEASE=0xAD,          # pad receiver movs r3,#0xad at 0x08090F3E; cmp #0xad 0x0809A6C4
+    EV_PAD_PRESSURE=0xAE,         # pad receiver mvn r3,#0x51 at 0x08090EEE; pad router subs #2 / cmp #0xae 0x08088D7A
+    EV_VOICE_PRESSURE=0x0E,       # pad router movs r2,#0xe 0x0808933C -> BUS_POST at LIVE_SITE; External handler -> POLY_SITE
+    EV_TRACK_NOTE_ON=0x02,        # External handler cmp r3,#2 at 0x08064700
+    EV_TRACK_NOTE_OFF=0x03,       # cmp r3,#3 at 0x08064704
+    EV_OBJ_NOTE_ON=0xB9,          # M7 cmp r3,#0xb9 at 0x0805F1E0; M4 producer movs r1,#0xb9 at 0x08130084 (M4 UI ids moved +2, these did not)
+    EV_OBJ_NOTE_OFF=0xBA,         # M7 cmp r3,#0xba at 0x0805F1E4; M4 producer movs r1,#0xba at 0x0813004E
+    EV_MIDI_NOTE_ON=0x5B,         # M4 MIDI task cmp r5,#0x5b at 0x08105480; subs #0x5b 0x08105488, cmp #8 (MIDI_JT 0x08105494)
+    EV_MIDI_NOTE_OFF=0x5C,        # cmp r5,#0x5c at 0x08105484; MIDI_JT[1] (status 0x80)
+    EV_MIDI_BEND=0x5D,            # MIDI_JT[2] (status 0xE0)
+    EV_MIDI_CC=0x5E,              # MIDI_JT[3] (status 0xB0); M7 movs r2,#0x5e 0x08086D2E
+    EV_MIDI_POLY_AT=0x5F,         # MIDI_JT[4] = M4_LOOP (unused by stock)
+    EV_MIDI_CHAN_AT=0x60,         # MIDI_JT[5] = M4_LOOP (unused by stock)
+    EV_MIDI_RT_FIRST=0x61,        # MIDI_JT[6] (status 0xF8); M7 movs r3,#0x61 0x0806FC2A
+    EV_MIDI_RT_LAST=0x63,         # MIDI_JT[8] (status 0xFC), bound cmp r5,#8 at 0x0810548A
+    MIDI_RING_RD=0x2340,          # M4 reader ldr [sl+0x2000,#0x340] 0x0810542C, add.w r0,sl,#0x2340 0x08105478; M7 ctor 0x08085D36
+    MIDI_RING_WR=0x2360,          # M7 writer H_RING_SITE 0x08085C60: add.w ip,r0,#0x2000; ldr [ip,#0x360]; movw #0x2360 at 0x08085C8E
+    # P1 (poly_cap + poly_at; scratch P1 reviews, skeptic re-measured):
+    MIDI_JT_FIRST=0x5B,           # M4 MIDI task subs r5,#0x5b at 0x08105488; cmp r5,#8 at 0x0810548A
+    ROUTER_SEL_TRACK=0x308,       # pad router case 0xAE: ldr.w r3,[r5,#0x308] at 0x0808933E
+    ROUTER_PAD_KEYS=0x30C,        # pad router: ldr.w r2,[r2,#0x30c] (r2 = router + 4 x track) at 0x08089350
+    # P3 (step + cond_ui; docs/plan-171-port.md "P3 as built"): measured by the P3 review batches 1-4 (reviewer + skeptic, M)
+    # and read back from stock's code at every build (step_witness.py derive): view fields +0x40 (drum) / +0xB0 (piano)
+    DRUM_V_CONTAINER=0x1141C,     # SNAPSHOT+0xA ldr.w r3,[r3,#0x41c] (0x081646CE); PUBLISH callers' r2
+    DRUM_V_TAB=0x11420,           # DRUM_SET_TAB+8 strb.w r1,[r3,#0x420] (0x08165ED4)
+    DRUM_V_SEQ=0x11424,           # DRUM_ENCODER+4 ldr.w [#0x424] (0x08165770); PUBLISH r1 add.w #0x11400 + adds #0x24
+    DRUM_V_FIRST=0x11434,         # STEP_PRESS+0x22 ldr.w [#0x434]; subs r1,r1,r3 (0x08165F06)
+    DRUM_V_PAD=0x11440,           # SNAPSHOT+0x58 ldr.w r3,[r5,#0x440] vs ldrh [sp,#2] (0x0816471C)
+    DRUM_V_STEP_OFFSET=0x11444,   # STEP_PRESS+0xA ldr.w [#0x444]; adds r1,r1,r3 (0x08165EEE)
+    DRUM_V_HELD=0x11460,          # STEP_PRESS+0x2E/+0x32 (0x4500 + 0x18) x 4; HOLD_TAP_* -0x14 ldr.w r2,[r3,#0x460]
+    DRUM_V_DEF_VEL=0x11500,       # STEP_EDIT_VEL+0xB2 str.w [r5,#0x500]; STEP_DEFAULTS_READ+4 ldrb.w [#0x500]
+    DRUM_V_DEF_PROB=0x11504,      # STEP_EDIT_PROB+0xAE str.w [r5,#0x504]; STEP_DEFAULTS_READ+0xC
+    DRUM_V_DEF_OFFSET=0x11508,    # STEP_EDIT_OFFSET+0xD6 str.w r7,[r5,#0x508] (0x08165732)
+    DRUM_BAR=0xEBF0,              # DRUM_HEADER+0x74 add.w r0,r6,#0xeb00; adds r0,#0xf0; bl BAR_SET
+    BAR_SLOT0=0x38,               # clear-slot helper 0x081799FE: mla r0,r3,r1,r0; adds r0,#0x38
+    SLOT_STRIDE=0x470,            # BAR_TEXT+0xE mov.w r3,#0x470 (1.6.8 0x468)
+    SLOT_TEXT_OVR=0x2C8,          # clear-slot helper +0x14 strb.w r3,[r0,#0x2c8] (0x08179A12)
+    SLOT_TITLE_OFF=0x3C8,         # SLOT_SET+0x3E's refresh 0x0817A49C +0xA8: add.w r0,r4,#0x3c8; bl SLOT_TITLE
+    PIANO_BAR=0x55F0,             # PIANO_HEADER+0xA add.w r6,r0,#0x5580; adds r6,#0x70
+    PIANO_V_NOTE_CTX=0x11CDB0,    # PIANO_HEADER+0x26/+0x2E add.w r5,r4,#0x11c000; add.w r7,r5,#0xdb0 -> CONTEXT_GET r1
+    PIANO_SEL=0x122DD8,           # PIANO_HEADER+0xC4/+0xC8 add.w r1,r4,#0x122000; addw r1,r1,#0xdd8; bl PIANO_SELECTED
+    PIANO_V_SEQMODE=0x125E5C,     # PIANO_HEADER+0xE2 ldrb.w r3,[r3,#0xe5c] (+0x125000); cmp #1 / #2 / #0
+    PIANO_SLOT_CTX=0x11BD50,      # Sequence loop 0x08162992 ldr r5,=0x11BD4C; str r1,[r5,#4]!
+    PIANO_SLOT_KEYS=0x11BD70,     # Sequence loop ldr r6,=0x11BD6E; strh r2,[r6,#2]!
+    PIANO_SLOT_VALS=0x11BD80,     # Sequence loop adds r3,#0x34 (ctx - 4 + 0x34); mode 0 add.w #0x11a000 + #0x1d80
+    CLAIM_TOP=0x1F2,              # emulated REG_BUILD: 0x1F2.. LiveA Plugin, LiveB, Param 1..32, holes 0x214/0x215 (M7 0x0805B6B2), Insert..0x219
+    KEY_MIDI_PORT=0x0F,           # 0x08140A22 movs r1,#0xf; ldr r0,[sp,#0x244]; bl GET_PROPERTY; registry 'MIDIOutPrt' 4
+    KEY_MIDI_CH=0x10,             # 0x08140A18 movs r1,#0x10; same object; registry 'MIDI OutCh' 17
+    EV_ENCODER=0xD1,              # DRUM_EVENT+0x82 cmp r3,#0xd1; beq -> ldr r2,[r1,#0xc]; ldrh r1,[r1,#8]; bl DRUM_ENCODER; PIANO_EVENT subs #0xcf
+    EV_TAB_EVENT=0x4B,            # DRUM_EVENT+0x1E subs r3,#0x49; cmp #9; tbb[2] -> DRUM_SET_TAB(view, 0); PIANO_EVENT subs #0x4b; cmp #4
+    EV_TAB_SEQUENCE=0x4C,         # tbb[3] -> DRUM_SET_TAB(view, 1); template 8 / 36 'Sequence'
+    EV_TAB_AUTOMATION=0x4D,       # template 8 'Automation' id; PIANO_EVENT tab range 0x4B..0x4F
+    MODEL_PAGE=0x12C,             # HEADER_GEN+0x18 ldrb.w r3,[r0,#0x12c] (0x08138F2C); BUTTON_EVENT ldrb.w r3,[r6,#0x12c]
+    MODEL_HEADER_ON=0x14C,        # HEADER_GEN+8 ldrb.w r6,[r0,#0x14c]
+    MODEL_DIRTY=0x4010,           # SEQ_PAGE_INSERT+0x58 add.w r3,r5,#0x4000; strb r6,[r3,#0x10]; mov r0,r5; bl PROJECT_TOUCH
+    MODEL_WORK=0x45EC,            # 7 SEQ_COPY callers: add.w rX,rY,#0x4580; adds rX,#0x6c; mov r2,rX
+    PAGE_SEQ=0x17,                # template 8 page byte; BUTTON_EVENT cmp r3,#0x17 / movs r1,#0x17 (0x08147CB8)
+    PAGE_SEQ_DRUM=0x27,           # template 36 page byte; BUTTON_EVENT cmp r3,#0x27 / movs r1,#0x27 (0x08147CEE)
+    TYPE_ONESHOT=0x0E,            # BUTTON_EVENT 0x08147CA0 cmp r0,#0xe after the type helper; machine-type table 'OneShots'
+    HEADER_DESC_SIZE=0x1DC,       # HEADER_TICK+0xA mov.w r2,#0x1dc; HEADER_GEN +0xD2; HEADER_TPL_LOAD add.w r2,#0x1dc
+    HEADER_DESC_ACTIONS=0x8C,     # HEADER_BUILD+0x3CE add.w r7,r6,#0x8c
+    HEADER_ACTIONS=6,             # HEADER_BUILD (0xF24 - 0xA44) / 0xD0
+    HEADER_ACTION_SIZE=0x30,      # HEADER_BUILD+0x1B0 adds r7,#0x30
+    HEADER_ACTION_EMPTY=0x20,     # HEADER_BUILD+0x1E0 ldrb.w r1,[r6,#0x20]
+    HEADER_ACTION_LIT=0x21,       # HEADER_BUILD+0x1E8 ldrb.w r1,[r6,#0x21]
+    HEADER_ACTION_GROUP=0x22,     # HEADER_BUILD+0x1BA ldrb.w r3,[r7,#0x22]
+    HEADER_ACTION_ID=0x2C,        # HEADER_BUILD+0x1A2 ldrh r1,[r6,#0x2c]
+    HEADER_APPLIED=0x34,          # HEADER_TICK+0x26 add.w r1,r6,#0x34; HEADER_ROOT_INIT+0x10 str r3,[r0],#0x34
+    HEADER_ARMED=0x1194,          # HEADER_BUILD+0x3DA add.w sl,r4,#0x1000; +0x1D2 ldrb.w r3,[sl,#0x194]
+    KEY_SEL_TRACK=0x131,          # SELECT_TRACK+0x1C movw r1,#0x131; adds r0,r5,#4 (0x081413C0)
+    KEY_SCALE=0x8D,               # 0x08146812 movs r2,#0x8d after bl SCALE_CONTEXT; emulated registry 'Scale' 23
+    KEY_ROOT=0x8E,                # 0x08146806 movs r2,#0x8e; emulated registry 'Root Note' 12
+    KEY_LFO_SHAPE=0x4A,           # emulated REG_BUILD 0x0816CA24: 'LFO Shape' type 7, 9 choices
+    KEY_LFO_RATE=0x4B,            # 'LFO Rate' type 10, 0..1000
+    KEY_LFO_DEPTH=0x4C,           # 'LFO Depth' type 10, 0..1000
+    KEY_LFO_SRATE=0x4F,           # 'LFO Rate' type 7, 15 choices
+    KEY_DRUM_STEP_PARAM=0x182,    # REG_BUILD 0x0816EE2A mov.w r1,#0x182 with movs r0,#0x64 (Prob, 100 choices); emulated registry
+    REG_KEYS=538,                 # REG_BUILD 0x0816CA2C movw r0,#0x4340 (538 x 32); store helper bound movw r3,#0x219
+    # P4 (analog; docs/plan-171-port.md "P4 as built"): P4 batches B1..B7 (reviewer + skeptic, M); synth_witness.py reads
+    # each back from stock's code at every analog build (the evidence per value is in facts_168_171 REVIEWED)
+    OSC_KERNEL=0x10c,
+    VOICE_WT1=0x7a4,
+    VOICE_WT2=0x994,
+    VOICE_SUB=0x4c,
+    ROOT_HANDLE=0xc,
+    BUF_CAPACITY=0x0,
+    OSC_DETUNE_MILLI=0xc,
+    OSC_OCTAVES=0x4,
+    OSC_PITCH_PARAM=0x70,
+    OSC_NOTE=0x10,
+    OSC_POSITION_PARAM=0x30,
+    OSC_LEVEL_PARAM=0xb0,
+    OSC_SMOOTH=0xf8,
+    OSC_MOVING=0x104,
+    OSC_RATE_DIV=0x108,
+    OSC_POSITION=0x20,
+    OSC_RATE=0x1e8,
+    OSC_RESET_FLAG=0x1ed,
+    OSC_KFRAC=0x1cc,
+    OSC_KIDX=0x1d0,
+    OSC_KLEN=0x1e0,
+    PARAM_ORDER=0x28,
+    PARAM_COUNT=0x30,
+    PARAM_CACHE=0x3c,
+    SUB_DETUNE=0x4,
+    SUB_FINE_MILLI=0xc,
+    SUB_NOTE=0x10,
+    SUB_PITCH_PARAM=0x84,
+    SUB_OCT_DIV=0xdc,
+    SUB_PW_PARAM=0xe4,
+    SUB_CORE=0x20,
+    VOICE_OSC1_PTR=0x178,
+    MSG_KEY=0xc,
+    MSG_VALUE=0x10,
+    KEY_OSC_TYPE=0x1c0,
+    KEY_OSC_SHAPE=0x1a7,
+    KEY_OSC_SYNC=0x1ab,
+    KEY_OSC_GLIDE=0x1b7,
+    KEY_OSC_SUBFM=0x18b,
+    KEY_OSC_FM12=0x132,
+    KEY_OSC_FMATK=0x1a4,
+    KEY_OSC_FMDEC=0x1a0,
+    KEY_WT_OSC_RESET=0xc6,
+    KEY_FILENAME=0x81,
+    TYPE_WAVETABLE=0x12,
+    NODE_CHILDREN=0x18,
+    NODE_CHILD_N=0x928,
+    STORE_COUNT=0x30,
+    OBJ_HANDLE=0x10,
+    TYPE_WT_OSC=0x6,
+    VIEW_WT_PANE=0x3590,
+    WT_PANE_STRIDE=0x2e0,
+    VIEW_PANE_TITLE=0x2a00,
+    PANE_TITLE_STRIDE=0x70,
+    WT_PANE_HINT=0x26c,
+    WT_PANE_FLAGS=0x2dc,
+    WT_PANE_REDRAW=0x31,
+    STEP_INDEX=0xc,
+    SYNTH_VIEW_KEYS=0x11cec,
+    SYNTH_VIEW_SHOWN=0x2474,
+    SYNTH_SHOWN_ROW=0x11dc8,
+    SYNTH_VIEW_HANDLES=0x247c,
+    SYNTH_SLOT0=0x70,
+    SYNTH_SLOT_STRIDE=0x470,
+    SLOT_HANDLE=0x34,
+    SLOT_STEP=0x80,
+    SLOT_STEP_LAST=0x98,
+    SLOT_KEY=0x9c,
+    SLOT_CUR=0xa0,
+    SLOT_VALUE=0xa8,
+    WIDGET_PARENT=0x2c,
+    WIDGET_HIDDEN=0x30,
+    EV_ROW_REFRESH=0xc5,
+    EV_SYN_BUILD=0xaa,
+    EV_ROW_SHOW=0xc6,
+    EV_PANE_TAP=0x7d,
+    EV_SEL_OSC=0xaa,
+    EV_WT_BROWSE=0x41,
+    MXV_TYPE=0x8aca4,
+    MXV_SRC_N=0x8aca6,
+    MXV_SRC_LIST=0x8ad20,
+    EV_MX_ROUTE=0xd3,
+    KEY_MX_FIRST=0x16F,           # P4 (tests): emulated REG_BUILD 'Source 1' type 4 (= 1.6.8's 0x16F)
+    INST_CELL=0x887c,
+    INST_FILE=0x8884,
+    INST_KEYS=0x70fc,
+    INST_NATIVE_KEYS=0x709c,
+    INST_ROW_STRIDE=0x50,
+    INST_TITLE=0x8174,
+    INST_TRACK_TYPE=0x888c,
+    KEY_DR_FIRST=0x1ae,
+    KEY_DR_ENGINE=0x1a8,
+    KEY_DR_TRACK=0x1a2,
+    KEY_POLY_MODE=0x2e,
+)
+
+EXPECTED = {"stock_161": STOCK_161, "stock_168": STOCK_168, "stock_171": STOCK_171}
 
 # S3: stock behaviour that differs between the bases and that test_s3_m7.py checks by running each base's
 # own code. Written from the disassembly, not from the tables or from a run (scratch rc18/impl).
@@ -285,6 +541,15 @@ BEHAVIOUR = {
         NOTE_OFF_TIMING="offset",
         PAD_NOTE_MAX=163,                 # 0x080A25E6 cmp r0, #0xa3; movge r0, #0xa3; bic.w r0, r0, r0, asr #31
         # the step count wraps after 256 steps (play count), with a loop-boundary call: restart + 1
+        LOOP_CALLS_COUNT_MODE_320=2,
+    ),
+    # P1 (1.7.1): PAD_NOTE_MAX (test_polyat). P2 (retrig / cond_engine): NOTE_OFF_TIMING and LOOP_CALLS_COUNT_MODE_320,
+    # measured on 1.7.1 by a reviewer and a skeptic (SEQ_PLAYER 0x08062260 = 1.6.8 0x08060500, 642/642 masked instructions).
+    "stock_171": dict(
+        PAD_NOTE_MAX=163,                 # 0x080A7BA6 cmp r0, #0xa3; movge r0, #0xa3 (9/9 instructions = 1.6.8 0x080A25E0)
+        # 0x080626C0 subs r2, r2, r0 (off - block start); 0x080626CA bic.w r2, r2, r2, asr #31; bl 0x08061E80 at 0x080626D6
+        NOTE_OFF_TIMING="offset",
+        # 0x08062840 cmp r3, #0xff; ble.w; bl 0x08063C00; b 0x08062484 (back into COND_LOOP_CALL_1): restart + 1 wrap
         LOOP_CALLS_COUNT_MODE_320=2,
     ),
 }

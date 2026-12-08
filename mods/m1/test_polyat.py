@@ -44,16 +44,64 @@ REGION_SIZE = 0x2400 + 64 if NOTE0 else 9208
 # S6a: with the synth groups in the image (1.6.8; also in a BE_DISABLE=analog bisect) the one reservation takes the synth
 # area below the Region too: 32 KB more, and only while the pool keeps 1 MB (typed here, not read from synth_shared.h).
 SYNTH = "analog" not in json.loads((Path(sys.argv[2]) / "manifest.json").read_text()).get("omitted", [])
-SYNTH_BYTES, SYNTH_MARGIN = 0x8000, 0x100000
+SYNTH_BYTES = 0x1000 if S.module == "stock_171" else 0x8000   # P5: 4 KB on 1.7.1 (typed)
+SYNTH_MARGIN = 0x100000
 TOTAL = 0x4000 + (SYNTH_BYTES if SYNTH else 0)
 SA = REGION - SYNTH_BYTES                                       # the synth area (synth_shared.h)
 SCAN_HI = D2 + 0xF60
 MAGIC = 0x31474144
 REGS = [UC_ARM_REG_R0 + i for i in range(13)] + [UC_ARM_REG_SP, UC_ARM_REG_LR]
-NOTE_SITES = [(S.POLYCAP_SEQ_ON_SITE, UC_ARM_REG_R4), (S.POLYCAP_PAD_ON_SITE, UC_ARM_REG_R4), (S.POLYCAP_SEQ_OFF_SITE, UC_ARM_REG_R4),
-              (S.POLYCAP_PAD_OFF_SITE, UC_ARM_REG_R4), (S.POLYCAP_ALL_OFF_SITE, UC_ARM_REG_R6)]
-
 CH10 = Path(sys.argv[1]).read_bytes()
+
+# P1 (1.7.1): which register holds the track at each poly cap site, read from stock's own code here (not from build.py or
+# the table): the event's port and channel are `ldrb rX, [TRACK, #0x31]` / `#0x32` before the `bl msg_send`. 1.6.x: r4 x4,
+# r6; 1.7.1's compiler moved three of them (SEQ_ON r5, PAD_OFF r5, ALL_OFF r9). A typed list (v4.47's r4/r6) let the wrong
+# registers build and pass on 1.7.1 (P1 review): the stub was fed the register the test assumed, not the one stock uses.
+from capstone import Cs, CS_ARCH_ARM, CS_MODE_THUMB, CS_MODE_MCLASS
+MD = Cs(CS_ARCH_ARM, CS_MODE_THUMB | CS_MODE_MCLASS)
+REG_NAMES = {f"r{i}": i for i in range(13)} | {"sb": 9, "sl": 10, "fp": 11, "ip": 12}
+NOTE_SITE_NAMES = ("POLYCAP_SEQ_ON_SITE", "POLYCAP_PAD_ON_SITE", "POLYCAP_SEQ_OFF_SITE", "POLYCAP_PAD_OFF_SITE",
+                   "POLYCAP_ALL_OFF_SITE")
+def stock_track_reg(img, site):
+    """The register number stock reads the event's port (+0x31) and channel (+0x32) from in the 16 instructions before
+    the site (decoded from the first start in [site - 0x40, site) whose stream ends at the site); None unless one."""
+    for start in range(site - 0x40, site, 2):
+        ins = list(MD.disasm(bytes(img[start - BASE:site - BASE]), start))
+        if ins and sum(i.size for i in ins) == site - start:
+            break
+    else:
+        return None
+    regs = set()
+    for off in ("0x31", "0x32"):
+        hit = {i.op_str.split("[")[1].split(",")[0] for i in ins[-16:]
+               if i.mnemonic in ("ldrb", "ldrb.w") and i.op_str.endswith(f", #{off}]")}
+        if not hit:
+            return None
+        regs |= hit
+    return REG_NAMES[regs.pop()] if len(regs) == 1 else None
+NOTE_SITES = [(getattr(S, n), UC_ARM_REG_R0 + stock_track_reg(CH10, getattr(S, n))) for n in NOTE_SITE_NAMES]
+
+REG_TEXT = {UC_ARM_REG_R0 + i: n for i, n in enumerate(("r0", "r1", "r2", "r3", "r4", "r5", "r6", "r7", "r8", "sb", "sl",
+                                                              "fp", "ip"))}   # capstone's names
+def stock_poly_args(img):
+    """P1 review: where the External handler keeps (track, event, context), from stock's own type-3 call right after
+    POLY_SITE (`mov r0, TRACK; add r1, sp, #EV; mov r2, CTX; bl PAD_NOTE_OFF`, the three in any order), not typed:
+    (track reg, sp offset, context reg) as unicorn register ids and an int, or None. PolyHook feeds the handler what stock
+    says, as NOTE_SITES does for the poly cap."""
+    at = S.POLY_SITE + 4
+    ins = list(MD.disasm(bytes(img[at - BASE:at - BASE + 0xC]), at))[:4]
+    if len(ins) < 4 or ins[3].mnemonic != "bl" or int(ins[3].op_str.lstrip("#"), 16) != S.PAD_NOTE_OFF:
+        return None
+    ops = {i.op_str.split(",")[0]: (i.mnemonic, i.op_str.split(",", 1)[1].strip()) for i in ins[:3]}
+    try:
+        (m0, t), (m1, e), (m2, c) = ops["r0"], ops["r1"], ops["r2"]
+    except KeyError:
+        return None
+    if (m0, m1, m2) != ("mov", "add", "mov") or not e.startswith("sp, #"):
+        return None
+    return UC_ARM_REG_R0 + REG_NAMES[t], int(e[5:], 0), UC_ARM_REG_R0 + REG_NAMES[c]
+POLY_ARGS = stock_poly_args(CH10)
+
 OUT = Path(sys.argv[2])
 IMG = (OUT / "bento1.bin").read_bytes()
 SYM7 = {k: int(v, 16) for k, v in json.loads((OUT / "manifest.json").read_text())["m7_symbols"].items()}
@@ -270,16 +318,55 @@ class RegionReservation(unittest.TestCase):
         if not SYNTH:
             self.skipTest("no synth groups in this image (1.6.1): the v3.70 reservation")
         self.u.mem_write(SA, bytes([0xA5]) * SYNTH_BYTES)
+        ops = set()                                 # 5.05 review: a second test of the take's cache-line extent
+        def w(uc, k, a, n, v, _):
+            if 0xC0000000 <= (v & 0xFFFFFFFF) < 0xD0000000: ops.add((v & 0xFFFFFFFF) & ~31)
+        h = self.u.hook_add(UC_HOOK_MEM_WRITE, w, begin=0xE000EF5C, end=0xE000EF73); self.u.ctl_flush_tb()
         self.touch()
-        self.assertEqual(self.state(), self.reserved(), "one drop of 48 KB")
-        self.assertEqual(self.synth_head(), (0x37534542, 1, 2, 0xC000, 1), "M7 header: magic, generation 1, layout 2, total, boot 1")
+        self.u.hook_del(h)
+        self.assertEqual(sorted(x for x in ops if x < REGION), list(range(SA, REGION, 32)), "the area's lines, every one, no other")
+        self.assertEqual(self.state(), self.reserved(), "one drop: Region + synth area (48 KB; 20 KB on 1.7.1)")
+        self.assertEqual(self.synth_head(), (0x37534542, 1, 2, TOTAL, 1), "M7 header: magic, generation 1, layout 2, total, boot 1")
         self.assertEqual(self.take_word(), 0xA5 << 24 | 1, "SYNTH_TAKE: both taken, no Region-only take")
         b = bytes(self.u.mem_read(SA, 0x800))
         self.assertEqual(b[0x14:0x20] + b[0x40:0x200] + b[0x400:0x800], bytes(0xC + 0x1C0 + 0x400), "the M7's lines zeroed")
         # BE4.47 R1: the whole area starts over at the take, the M4's lines and the drums' too (v4.46 left them as SDRAM
         # held them, and moved the generation from the old header)
         self.assertEqual(b[0x20:0x40] + b[0x200:0x400], bytes(0x220), "the M4's lines zeroed too")
-        self.assertEqual(bytes(self.u.mem_read(SA + 0x800, 0x7800)), bytes(0x7800), "and the rest of the area")
+        self.assertEqual(bytes(self.u.mem_read(SA + 0x800, SYNTH_BYTES - 0x800)), bytes(SYNTH_BYTES - 0x800), "and the rest of the area")
+
+    def test_the_take_writes_only_the_region_and_this_bases_area(self):
+        """P5 (5.05): the area is per base (32 KB on 1.6.x, 4 KB on 1.7.1, typed). A write watch over the boot take (the
+        reservation, the Region's and the area's zeroing, the header stamp, the cache cleans) sees no write, and no cache
+        line operation, in SDRAM outside [SA, SA + SYNTH_BYTES) and the Region; the old 1.6.x area's bytes below SA (1.7.1:
+        28 KB given back to stock's pool) keep what they held, and the pool drops exactly Region + area."""
+        if not SYNTH:
+            self.skipTest("no synth groups in this image (1.6.1): the v3.70 reservation")
+        self.assertEqual((SA, SA + SYNTH_BYTES, TOTAL), (REGION - SYNTH_BYTES, REGION, 0x4000 + SYNTH_BYTES))
+        self.assertEqual(SYNTH_BYTES, 0x1000 if S.module == "stock_171" else 0x8000, "the area's size on this base")
+        low = REGION - 0x8000                                       # the 1.6.x area's start: 1.7.1 keeps [low, SA) stock's
+        self.u.mem_write(REGION & ~0xFFFF, bytes([0x5A]) * (low - (REGION & ~0xFFFF)))
+        self.u.mem_write(low, bytes([0xA5]) * (POOL_END - low))
+        bad, ops = [], []
+        def w(uc, k, a, n, v, _):
+            v &= 0xFFFFFFFF
+            if a in (0xE000EF5C, 0xE000EF68, 0xE000EF70) and 0xC0000000 <= v < 0xD0000000:   # DCIMVAC / DCCMVAC / DCCIMVAC
+                ops.append(v)
+                if not (SA <= v < REGION + 0x4000):
+                    bad.append(("cache op", hex(a), hex(v)))
+            elif 0xC0000000 <= a < 0xD0000000 and not (SA <= a and a + n <= POOL_END):
+                bad.append(("write", hex(a), n))
+        h = self.u.hook_add(UC_HOOK_MEM_WRITE, w); self.u.ctl_flush_tb()
+        self.touch()
+        self.u.hook_del(h)
+        self.assertEqual(bad, [], "nothing outside the Region and this base's area")
+        self.assertEqual(self.state(), self.reserved(), "one drop: Region + this base's area")
+        self.assertEqual(LEFT0 - r32(self.u, LEFT), TOTAL)
+        self.assertEqual(bytes(self.u.mem_read(SA + 0x20, SYNTH_BYTES - 0x20)), bytes(SYNTH_BYTES - 0x20), "the area zeroed")
+        self.assertEqual(bytes(self.u.mem_read(low, SA - low)), bytes([0xA5]) * (SA - low),
+                         "below the area: untouched (1.7.1: the freed 28 KB; 1.6.x: empty range)")
+        self.assertEqual(sorted({v & ~31 for v in ops if SA <= v < REGION}), list(range(SA, REGION, 32)),
+                         "every line of the area cleaned / invalidated, no other")
 
     def test_a_second_take_starts_the_area_over(self):
         """BE4.47: every reset is a system reset, so a take is a boot's; were the pool restored anyway, the area starts over
@@ -300,11 +387,16 @@ class RegionReservation(unittest.TestCase):
         v4.10 did; only the synth area is left out, and SYNTH_TAKE says so for the black box."""
         if not SYNTH:
             self.skipTest("no synth groups in this image")
-        for left, taken in ((TOTAL + SYNTH_MARGIN - 4, False), (TOTAL + SYNTH_MARGIN, True)):
+        # 5.05 review (mutant: the Region-only header clear at the old 0xC000): the boundary left = TOTAL clears the header,
+        # and on 1.7.1 so does everything up to the old 48 KB total
+        cases = [(TOTAL, False), (TOTAL + SYNTH_MARGIN - 4, False), (TOTAL + SYNTH_MARGIN, True)]
+        if TOTAL < 0xC000:
+            cases.insert(1, (0xC000 - 4, False))
+        for left, taken in cases:
             with self.subTest(left=hex(left)):
                 v = Voices(); u = v.u
                 pool(u, left)
-                u.mem_write(SA, struct.pack("<5I", 0x37534542, 9, 2, 0xC000, 1))   # a header a previous take left
+                u.mem_write(SA, struct.pack("<5I", 0x37534542, 9, 2, TOTAL, 1))   # a header a previous take left
                 call(u, SYM7["curve_emit"], 1, 0, 0, 128)
                 self.assertEqual(r32(u, LEFT), left - (TOTAL if taken else 0x4000))
                 self.assertEqual(r32(u, SA), 0x37534542 if taken else 0, "a live header only when taken (else cleared: free memory)")
@@ -316,14 +408,15 @@ class RegionReservation(unittest.TestCase):
                 self.assertEqual(r32(u, LEFT), left - (TOTAL if taken else 0x4000), "no second drop on the next call")
 
     def test_region_only_below_the_header_leaves_stocks_memory_alone(self):
-        """Less than the whole 48 KB free: the header's address may be stock's, so it is not written."""
+        """Less than the whole reservation (TOTAL: 48 KB, 20 KB on 1.7.1) free: the header's address may be stock's, so it
+        is not written."""
         if not SYNTH:
             self.skipTest("no synth groups in this image")
         v = Voices(); u = v.u
-        pool(u, 0x6000)
+        pool(u, TOTAL - 0x800)                     # the Region fits, the synth area does not (1.6.x was 0x6000)
         u.mem_write(SA, b"STOCK!!!")
         call(u, SYM7["curve_emit"], 1, 0, 0, 128)
-        self.assertEqual((r32(u, LEFT), r32(u, REGION)), (0x2000, 0x36424D31))
+        self.assertEqual((r32(u, LEFT), r32(u, REGION)), (TOTAL - 0x800 - 0x4000, 0x36424D31))
         self.assertEqual(bytes(u.mem_read(SA, 8)), b"STOCK!!!")
 
     def test_the_header_names_this_boot(self):
@@ -333,9 +426,9 @@ class RegionReservation(unittest.TestCase):
         if not SYNTH:
             self.skipTest("no synth groups in this image")
         self.touch()
-        self.assertEqual(self.synth_head()[1:], (1, 2, 0xC000, 1), "the take (generation 1), stamped for boot 1")
+        self.assertEqual(self.synth_head()[1:], (1, 2, TOTAL, 1), "the take (generation 1), stamped for boot 1")
         self.new_gen(); self.touch()
-        self.assertEqual(self.synth_head()[1:], (1, 2, 0xC000, 1), "still boot 1: the M4's boot_gen() reads 1 as well")
+        self.assertEqual(self.synth_head()[1:], (1, 2, TOTAL, 1), "still boot 1: the M4's boot_gen() reads 1 as well")
 
 
     def test_the_check_costs_two_reads_of_one_line_on_the_fast_path(self):
@@ -504,8 +597,87 @@ class PolyCap(unittest.TestCase):
         v.pressure(66, 50)                         # sounding: sent
         self.assertEqual(queued(v.u)[-1], (0x5F, 0, 1, 2, 66, 50))
 
+class TrackRegisters(unittest.TestCase):
+    """P1: each site's stub hands h_note the register stock holds the track in (stock_track_reg), and build.py's witness
+    refuses any other one (1.7.1: SEQ_ON's r4 is track + 0x8000, PAD_OFF's r4 is the constant 0)."""
+    TYPED = {"stock_161": (4, 4, 4, 4, 6), "stock_168": (4, 4, 4, 4, 6), "stock_171": (5, 4, 4, 5, 9)}   # the reviews (M)
+
+    def test_stock_registers_are_the_reviewed_ones(self):
+        self.assertEqual(tuple(r - UC_ARM_REG_R0 for _, r in NOTE_SITES), self.TYPED[S.module])
+
+    def test_each_stub_passes_stocks_track_register(self):
+        for (site, treg), name in zip(NOTE_SITES, NOTE_SITE_NAMES):
+            with self.subTest(site=name):
+                bl = next(MD.disasm(IMG[site - BASE:site - BASE + 4], site))
+                self.assertEqual(bl.mnemonic, "bl")
+                stub = int(bl.op_str.lstrip("#"), 16)
+                ins = list(MD.disasm(IMG[stub - BASE:stub - BASE + 6], stub))
+                self.assertEqual((ins[0].mnemonic, ins[1].mnemonic), ("mov", "b.w"))
+                dst, src = [x.strip() for x in ins[0].op_str.split(",")]
+                self.assertEqual((dst, REG_NAMES[src]), ("r2", treg - UC_ARM_REG_R0), "h_note(queue, ev, track)")
+                self.assertEqual(int(ins[1].op_str.lstrip("#"), 16), SYM7["h_note"])
+
+    def test_build_refuses_a_register_stock_does_not_use(self):
+        import build as B
+        for (site, treg), name in zip(NOTE_SITES, NOTE_SITE_NAMES):
+            right = f"r{treg - UC_ARM_REG_R0}"
+            B.note_site_witness(CH10, site, right, name)                          # passes with stock's register
+            for wrong in ("r4", "r5", "r6", "r9"):
+                if wrong != right:
+                    with self.subTest(site=name, reg=wrong), self.assertRaises(SystemExit):
+                        B.note_site_witness(CH10, site, wrong, name)
+
+    def test_the_stub_keys_the_real_track(self):
+        """Run each patched Note On site with the track in stock's register (0 in the other candidates), then a second
+        Note On of the same note straight into h_note with the real track: it must retrigger the first, so the site keyed
+        the note to that track (with r4 at 1.7.1's SEQ_ON it would sit under track + 0x8000 or 0 and not be found)."""
+        for site, treg in NOTE_SITES[:2]:                                         # SEQ_ON, PAD_ON
+            with self.subTest(site=hex(site)):
+                u = emu(IMG)
+                tr = track(u)
+                for r in (UC_ARM_REG_R4, UC_ARM_REG_R5, UC_ARM_REG_R6, UC_ARM_REG_R9):
+                    u.reg_write(r, 0)
+                u.reg_write(treg, tr)
+                w32(u, CYC, 10_000_000)
+                ev = 0x24070000  # addr-ok: harness
+                u.mem_write(ev, struct.pack("<6I", 0x5B, 0, 1, 2, 60, 99))
+                u.reg_write(UC_ARM_REG_R0, QUEUE); u.reg_write(UC_ARM_REG_R1, ev); u.reg_write(UC_ARM_REG_SP, STACK)
+                u.emu_start(site | 1, site + 4, count=400000)
+                u.mem_write(ev, struct.pack("<6I", 0x5B, 0, 1, 2, 60, 99))
+                call(u, SYM7["h_note"], QUEUE, ev, tr)
+                self.assertEqual([(e[0], e[4]) for e in queued(u)], [(0x5B, 60), (0x5C, 60), (0x5B, 60)],
+                                 "the second On retriggers the first: both were keyed to the same track")
+
+    def test_the_off_stubs_release_the_real_tracks_voice(self):
+        """A Note On into h_note with the real track, its Note Off through each patched Off site (track in stock's
+        register, 0 in the others), then six more Ons: no steal, so the Off freed that track's voice (keyed to 0 or to
+        track + 0x8000 it would pass as an unknown Off and the sixth On would steal note 60)."""
+        for site, treg in NOTE_SITES[2:]:                                         # SEQ_OFF, PAD_OFF, ALL_OFF
+            with self.subTest(site=hex(site)):
+                u = emu(IMG)
+                tr = track(u)
+                w32(u, CYC, 10_000_000)
+                ev = 0x24070000  # addr-ok: harness
+                u.mem_write(ev, struct.pack("<6I", 0x5B, 0, 1, 2, 60, 99))
+                call(u, SYM7["h_note"], QUEUE, ev, tr)
+                for r in (UC_ARM_REG_R4, UC_ARM_REG_R5, UC_ARM_REG_R6, UC_ARM_REG_R9):
+                    u.reg_write(r, 0)
+                u.reg_write(treg, tr)
+                u.mem_write(ev, struct.pack("<6I", 0x5C, 0, 1, 2, 60, 0))
+                u.reg_write(UC_ARM_REG_R0, QUEUE); u.reg_write(UC_ARM_REG_R1, ev); u.reg_write(UC_ARM_REG_SP, STACK)
+                u.emu_start(site | 1, site + 4, count=400000)
+                for n in range(61, 67):
+                    u.mem_write(ev, struct.pack("<6I", 0x5B, 0, 1, 2, n, 99))
+                    call(u, SYM7["h_note"], QUEUE, ev, tr)
+                self.assertEqual([(e[0], e[4]) for e in queued(u)], [(0x5B, 60), (0x5C, 60)] + [(0x5B, n) for n in range(61, 67)])
+
+
 @unittest.skipUnless(POLY_AT, S5)
 class PolyHook(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        assert POLY_ARGS, "stock's type-3 call after POLY_SITE is not mov / add sp / mov / bl PAD_NOTE_OFF"
+
     def run_branch(self, img, r3, note=60, val=50, midi=1, sounding=True):
         """Enter at the handler's `cmp r3,#3` (0x08062464); stop at stock's loop head."""
         v = Voices(img)
@@ -514,14 +686,37 @@ class PolyHook(unittest.TestCase):
         u = v.u
         n0 = len(queued(u))
         sp = STACK - 0x100
-        u.mem_write(sp + 0x20, struct.pack("<6I", r3, 0, 0x71, note, val, 0))
+        track, ev_off, ctx = POLY_ARGS
+        u.mem_write(sp + ev_off, struct.pack("<6I", r3, 0, 0x71, note, val, 0))
         u.mem_write(v.t1 + 0x86D1, bytes([midi]))
         for i, r in enumerate(REGS[:13]):
             u.reg_write(r, 0x01010101 * (i + 1))
-        u.reg_write(UC_ARM_REG_R3, r3); u.reg_write(UC_ARM_REG_R6, v.t1); u.reg_write(UC_ARM_REG_R8, ENGINE)
+        u.reg_write(UC_ARM_REG_R3, r3); u.reg_write(track, v.t1); u.reg_write(ctx, ENGINE)
         u.reg_write(UC_ARM_REG_SP, sp); u.reg_write(UC_ARM_REG_LR, 0x08062001)  # addr-ok: harness
         u.emu_start(S.POLY_DISPATCH | 1, S.POLY_RESUME, count=40000)
+        # P1 review: a wrong resume target is an assertion with the address, not an emulator error or a run-out count
+        self.assertEqual(u.reg_read(UC_ARM_REG_PC), S.POLY_RESUME, "stopped short of stock's loop head (POLY_RESUME)")
         return u, [u.reg_read(r) for r in REGS], bytes(u.mem_read(0x24000000, 0x80000)), queued(u)[n0:]
+
+    def test_handler_args_are_stocks(self):
+        """The trampoline calls h_poly(track, sp + EV, context) with stock's own registers and offset (build.py
+        poly_site_witness reads them from the type-3 call; every base so far r6, #0x20, r8), and the build refuses a base
+        whose type-3 call is not that shape."""
+        import build as B
+        track, ev_off, ctx = POLY_ARGS
+        self.assertEqual(B.poly_site_witness(CH10, S), (f"r{track - UC_ARM_REG_R0}", ev_off, f"r{ctx - UC_ARM_REG_R0}"))
+        for name, at, ins in (("track", S.POLY_SITE + 8, "mov r0, r1"), ("context", S.POLY_SITE + 4, "mov r2, r1"),
+                              ("callee", S.POLY_SITE + 10, f"bl {S.PAD_NOTE_OFF + 4:#x}")):
+            with self.subTest(changed=name), self.assertRaises(SystemExit):
+                img = bytearray(CH10)
+                code = B.asm(ins, at)
+                img[at - BASE:at - BASE + len(code)] = code
+                B.poly_site_witness(img, S)
+        ins = list(MD.disasm(IMG[S.POLY_SITE - BASE:S.POLY_SITE - BASE + 4], S.POLY_SITE))[0]
+        t = int(ins.op_str.lstrip("#"), 16)
+        body = [(i.mnemonic, i.op_str) for i in MD.disasm(IMG[t - BASE:t - BASE + 0x30], t)]
+        want = [("mov", f"r0, {REG_TEXT[track]}"), ("add", f"r1, sp, #{ev_off + 0x20:#x}"), ("mov", f"r2, {REG_TEXT[ctx]}")]
+        self.assertTrue(any(body[k:k + 3] == want for k in range(len(body))), f"h_poly's arguments in the trampoline: {body}")
 
     def test_other_types_untouched(self):
         dead = STACK - 0x24000000 - 0x1000

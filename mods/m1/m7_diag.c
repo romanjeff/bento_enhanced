@@ -12,6 +12,7 @@
  *   h_consume(queue, idx, lr)  FUN_080655a0  queue read (consumer identity)
  */
 #include "diag_shared.h"
+M7_BOUNDS_WITNESS                                  /* P0: moved bases only (diag_shared.h) */
 
 #define EV_PRESS S_EV_PAD_PRESS        /* engine input: pad press / release / pressure */
 #define EV_RELEASE S_EV_PAD_RELEASE
@@ -82,9 +83,24 @@ void diag_sp(void) {
     if (changed) clean(RINGSTAT, sizeof(RingStat));
 }
 
+/* P1 (1.7.1, BASE_SETTINGS m7_flags): BE_TRACE_STATS_ONLY keeps no per-event records at all. The P0 device run on 1.7.1
+ * glitched the screen during live pad play while the M4 UI task formatted them (BE_DISABLE=trace did not, even at 90%
+ * CPU). The hooks below do not call put() (TRACE_PUT), and put() itself (diag_put: the poly cap's voice records) only
+ * brings the M7 side up, as its first call does on 1.6.x; the per-block statistics (h_consume, h_ring's ring stats,
+ * diag_sp's stack minimums, D0) and the poly counters (diag_stat) stay. */
+#ifdef BE_TRACE_STATS_ONLY
+#define TRACE_PUT(kind, lr, obj, ev, extra) ((void)0)
+#else
+#define TRACE_PUT(kind, lr, obj, ev, extra) put((kind), (lr), (obj), (ev), (extra))
+#endif
 static void put(u32 kind, u32 lr, u32 obj, const u32 *ev, u32 extra) {
     u32 p = irq_save();
     if (!m4_ready()) { irq_restore(p); return; }
+#ifdef BE_TRACE_STATS_ONLY
+    (void)kind; (void)lr; (void)obj; (void)ev; (void)extra;
+    irq_restore(p);
+    return;
+#endif
     u32 wr = M7H->wr;
     if (wr - M4H->rd >= DIAG_RECORDS) { /* M4 behind: never overwrite unread records */
         M7H->dropped++;
@@ -191,7 +207,7 @@ __attribute__((used, retain)) void h_input(u32 engine, const u32 *ev) {
     if (t >= EV_PRESS && t <= EV_PRESSURE) { strike(ev, t); cap(ev, t); }
     if (t == EV_PRESS || t == EV_RELEASE || (t == EV_PRESSURE && FLAGS[0])) {
         if (t == EV_PRESSURE) FLAGS[0] = 0; /* only the first pressure event after a press */
-        put(K_PAD, 0, engine, ev, 0);
+        TRACE_PUT(K_PAD, 0, engine, ev, 0);
     }
 }
 
@@ -205,7 +221,7 @@ __attribute__((used, retain)) void h_send(u32 queue, const u32 *ev, u32 lr) {
         if (t == EV_PRESSURE) FLAGS[1] = 0;
         if (t == S_EV_VOICE_PRESSURE) FLAGS[2] = 0;
         if (t == S_EV_MIDI_POLY_AT) FLAGS[3] = 0;
-        put(K_SEND, lr, queue, ev, 0);
+        TRACE_PUT(K_SEND, lr, queue, ev, 0);
     }
 }
 
@@ -226,7 +242,7 @@ __attribute__((used, retain)) void h_ring(u32 obj, const u32 *ev) {
         clean(RINGSTAT, sizeof(RingStat));
     }
     if (fill >= MIDI_RING_SLOTS) {       /* always log an overwrite, whatever the type */
-        put(K_RING, 0, obj, ev, 0x100u | fill);
+        TRACE_PUT(K_RING, 0, obj, ev, 0x100u | fill);
         return;
     }
     if (t >= S_EV_MIDI_RT_FIRST && t <= S_EV_MIDI_RT_LAST) return; /* clock/start/stop: too frequent, not needed */
@@ -240,7 +256,7 @@ __attribute__((used, retain)) void h_ring(u32 obj, const u32 *ev) {
         if (!FLAGS[4]) return;
         FLAGS[4] = 0;
     }
-    put(K_RING, 0, obj, ev, fill);
+    TRACE_PUT(K_RING, 0, obj, ev, fill);
 }
 
 /* D0 (v3.64): copies of stock's figures for the M4 black box (see diag_shared.h).
@@ -253,7 +269,7 @@ __attribute__((used, retain)) void h_ring(u32 obj, const u32 *ev) {
  * racing the allocator can give a wrong figure but not a fault. */
 #define G(a) (*(volatile u32 *)(a))
 #define HEAP_LO S_M7_HEAP_START
-#define HEAP_HI S_M7_HEAP_END
+#define HEAP_HI M7_STACK_BOTTOM                 /* the heap's end (P0: moved on 1.7.1, diag_shared.h) */
 #define HEAP_WALK_MAX 64u
 /* Stock's ring object through the alias stock's M7 writes it by (shareable, not cached). */
 #define LOADOBJ S_LOAD_RING
@@ -398,7 +414,19 @@ void m1_region_poll(void);                       /* m7_polyat.c */
 #endif
 __attribute__((used, retain)) void h_consume(u32 queue, u32 idx, u32 lr) {
     (void)queue; (void)lr;
+#ifdef BE_TRACE_STATS_ONLY
+    /* No records bring the M7 side up here (put): the first queue read once the M4 is up does, or the heartbeat, the D0
+     * publish and the stack minimums would never start without MIDI traffic (h_ring's m4_ready). */
+    if (idx != 0) return;
+    if (M7H->magic != DIAG_MAGIC) {
+        u32 p = irq_save();
+        int up = m4_ready();
+        irq_restore(p);
+        if (!up) return;
+    }
+#else
     if (idx != 0 || M7H->magic != DIAG_MAGIC) return;
+#endif
     diag_sp();
 #if !defined(BE_OMIT_SYNTH) && !(defined(BE_NO_ANALOG) && defined(BE_NO_DRUMS))   /* S6c: either synth needs the area */
     m1_region_poll();                            /* S6a: the reservation (and the synth area) once the M4 is up */

@@ -42,6 +42,31 @@ full set at a time; peak memory with 8 workers was under 2 GB.
 `--compare A.json B.json` checks two results files have the same test ids with the same outcomes (how the parallel
 runner was checked against the serial one).
 
+## 1.7.1 builds (P0) and the 1.6.x identity pin
+
+A 1.7.1 build (`build.py --base ~/bento/stock-1.7.1/bento1.bin`) holds core, the black box (trace stats-only: no
+per-event records, test_diag TraceStatsOnly) and, since P1, poly_cap + poly_at: its manifest leaves every other group
+out, so `run_suites` runs test_diag, test_slice, test_layout, test_clean_start and test_polyat, since P2 also test_conditions, test_retrig (StockFrame: build.py m7_engine_witness against the stock image and one mutant per witness check, each with the message it must fail with; stock's own caller setup into the accept and emit hooks) and test_mod; since P3 (5.03, step) also test_step, test_holdstep, test_step_xml and test_keys. Their stock view offsets come from expected_values.py (the independent record), not from the table; test_step StepWitness runs build.py's step witness (step_witness.py) on the stock image and refuses one mutant per check, and its grep gate (since the P3 review the witness also bounds our action ids by every M4 immediate in 0x1000..0x10FF, reads PAGE_SEQ_DRUM from BUTTON_EVENT's one-shot path, and runs stock's REG_BUILD in emulation for claim()'s eleven keys and the LFO keys); the Rig records the slot / title / bar-text / selection addresses, so test_step also checks how the C uses the moved geometry; test_layout AllocAtomic covers the step code's allocations (with a negative control); test_keys checks claim()'s keys against 1.6.8's (no new stock use, `~/bento/stock-1.6.8` next to the 1.7.1 image). test_notemod_real and test_s3_m7 still skip there (nmod is left out). Since P4 (5.04, analog) also test_analog, test_synth_ui, test_native_props and test_inst_xml (drums only: skips): their 1.7.1 view / event / template values are typed per base in the suites; test_analog SynthWitness runs synth_witness.py on the stock image and refuses one mutant per field family, PackedWindow checks the split DSP (window A, the cold block, check_dsp_elf's refusals); the BE4.40 / BE4.44 identity replays (P3Identity, X2Identity) and the older-build project tests run only on their own base (1.6.8), and instead CrossBase (test_analog: X2Identity's eight cases rendered on a 1.6.8 build in a child process, BE_XBASE168 default `~/bento/out/m1-be446`, compared byte for byte with the same instruction counts; test_native_props: a project the 1.6.8 v4.46 build saves, BE_REF446, opens on 1.7.1 with every Analog value) needs `~/bento/stock-1.6.8/bento1.bin` (BE_STOCK168). test_keys SynthKeys runs on 1.7.1 with the parity test for our eight keys (one decoded non-key immediate allowed). test_polyat TrackRegisters reads each poly cap site's track register from
+stock's code (1.7.1 moved three of them) and checks the stubs and build.py's witness against it; PolyHook takes the External handler's (track, event, context) from stock's type-3 call the same way (build.py poly_site_witness). Which bases are stats-only is typed in test_diag (STATS_ONLY), not read from build.py, so a build that loses the flag fails (StatsOnlySwitch, TraceStatsOnly) instead of skipping. `--stock` finds `~/bento/stock-1.7.1/bento1.bin` by the manifest's
+`base_label`; on Windows pass it. The web patcher is 1.6.8's: `--changed` does not add test_web_patch on a 1.7.1 build
+(NOTE line), and `--web` on one is meaningless. `make_kit.py --test` builds 1.6.8 only.
+
+- `test_layout.py` (static, ~2 s, any build): where the build writes flash (inside the image, below the base's ceiling,
+  not the disk-mode image, stock's zero gap only in our windows, stock's bytes only at addresses the table names; on
+  1.7.1 the twelve stack-move literals exactly), every site branch lands in our code and is executable for the M7 (MPU),
+  and build.py's P0 guards refuse planted changes (flash guard, append window, boot check, stack move, the C's stack
+  bounds). On 1.7.1 also the RAM entries stock never holds as a literal (LOAD_RING, PANEL_*, AUDIO_DMA_EVENTS: the
+  table's CHECKS cannot tell a wrong one) derived from stock's code at typed witnesses, poly AT's reach to the
+  trampolines, and every base's ceiling below 0x081DFE98.
+- test_slice `StackHeapShift`: the image's own reset handler, heap (malloc until it fails, free's bounds, a half-moved
+  heap as the negative control), audio-loop canary, main's sentinel and stock's boot check (and a failing SP literal)
+  in the emulator, against the moved bounds; the clean-start stub's stores (`strd`, whole 8-byte words, on 1.7.1).
+- `python tools/test_build_identity.py [--stock-dir ~/bento]`: builds the working tree for each image in
+  `tools/build_identity.json` (1.6.8 default = release 4.47, 1.6.8 drums, 1.6.1, and the `BE_DISABLE=poly_cap` bisect
+  images of both) in a temporary folder and compares the
+  sha256 (~40 s, all at once). Run it after any change to build.py, the bases or the shared C; a byte-identical image
+  needs no firmware suite run on that image (below). Re-pin a hash only deliberately, with the commit and the reason.
+
 ## Affected suites (`--changed`)
 
 `tools/suite_map.py` maps changed paths to suites. It only decides the **expensive** suites (20 s or more serially:

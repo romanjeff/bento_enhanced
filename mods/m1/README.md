@@ -110,9 +110,12 @@ with any `REVIEW` entry; tests and the display emulator get an error on a `REVIE
 they load the draft (`allow_draft=True`). The names reach build.py as `S.NAME`, the C and asm
 through the generated `stock_syms.h` (`S_NAME`, written into the build dir and force-included
 with `-include`; our shared lines are `SLICE(offset)` into `S_D2_SLICE`), and the tests and display
-emulator through `bases.from_build(out_dir)` (manifest `base`). Track and view field offsets stay
-literal (measured / inferred unchanged in 1.6.8); model, router and header-bar fields, the keys
-and the stock event ids are named. Tests keep their own literal event ids and stock action ids as
+emulator through `bases.from_build(out_dir)` (manifest `base`). Model, router and header-bar
+fields, the keys and the stock event ids are named. Since P3 (1.7.1) so are the step code's view
+fields and slot geometry (`S_DRUM_V_*`, `S_PIANO_*`, `S_SLOT_STRIDE`, ...: 1.7.1 moved the drum view
++0x40, the piano view +0xB0 and the slot stride 0x468 -> 0x470): `step_witness.py` reads each back
+from the base image's code at every build and refuses a table that disagrees, and a grep gate
+refuses a stock view literal in `m4_step.c` / `m4_holdstep.c`. Tests keep their own literal event ids and stock action ids as
 inputs (they are the tests' independent expectations); struct offsets they write into come from
 the table.
 
@@ -133,7 +136,7 @@ Three checks keep a table honest, all run by every build:
 works out, per patch group, which entries it uses (`GROUP_NAMES` for what build.py itself reads,
 and every `S_` name each source it needs uses, found by preprocessing the source with every entry
 defined as a marker), and the base's `BASE_SETTINGS` say which groups a sprint has ported to it
-(1.6.1: all; 1.6.8: `trace`, `stall`, `irq30`, `bbox`, the black box). An enabled group that isn't
+(1.6.1: all; 1.6.8: `trace`, `stall`, `irq30`, `bbox`, the black box; 1.7.1 P0: `trace`, `bbox`). An enabled group that isn't
 ported or uses a `REVIEW` entry refuses the build and the message lists them, with the
 `BE_DISABLE` that builds the rest; a disabled one is left out of the image altogether (manifest
 `omitted`: not compiled, its trampolines and blocks not written, the image ends earlier). So a
@@ -202,8 +205,8 @@ constructors, unwind data and undefined symbols, `check_dsp_assumptions` the win
 after BE4.10's image end (menu, page keys, value reads through CONTEXT_GET, encoder edits at the synth view, pane
 texts, a CPU indicator in WT1's label from the synth view's tick, XML save / load). Which tracks are Analog lives in
 the M4's own table in our slice (AN4, `AN4_SLICE`, taken from the canary's end), so a project load works before the
-M7 is up; the M7 reads a published copy in the synth area (`synth_shared.h`): 32 KB below the Region, taken in the
-same reservation (48 KB, m7_polyat.c; the Region alone when the pool keeps less than 1 MB) from the first audio block
+M7 is up; the M7 reads a published copy in the synth area (`synth_shared.h`): 32 KB below the Region (4 KB on 1.7.1
+since 5.05), taken in the same reservation (48 KB; 20 KB on 1.7.1; m7_polyat.c; the Region alone when the pool keeps less than 1 MB) from the first audio block
 after the M4's config line (h_consume), with a handshake (the M4 writes nothing there before the M7 header is stamped
 for its boot). Any stock instrument action on an Analog track ends it. BE4.22 follows stock's object lifecycle
 instead of BE4.21's sweep and swap watch: the M4's one object constructor drops every entry from an earlier boot before
@@ -329,8 +332,55 @@ Tool gotchas it guards against:
 | HOLD, CTRL, STEP, M4_POLY | `0x081BE000..0x081C5500` | | unchanged by BE4.30 (M4_LIMIT and every block after it keep their address) |
 | SYNTH_UI | `0x081C5500..` | sized at link time | entry table and wrappers (158 B of 0x100), then `m4_synth.c` (11,824 B in BE4.31, 6,761 B in BE4.30: the drum page added 5,063 B); the image may grow to `0x18D334` (`0x081CD334`): 20,156 B left in BE4.31 (image end `0x081C8478`) |
 
-The synth area (32 KB of SDRAM below the Region, `0xC5FF4000`) is described in `synth_shared.h` and in
+The synth area (32 KB of SDRAM below the Region, `0xC5FF4000`, on 1.6.x; 4 KB, `0xC5FFB000`, on 1.7.1 since 5.05) is described in `synth_shared.h` and in
 `docs/plan-synths-168.md` section 4.
+
+### On 1.7.1 (P0, 5.00: core + black box + trace; P3, 5.03: + step; P4, 5.04: + analog)
+
+`build.py layout_packed()` (BASE_SETTINGS `layout`); the reasons are in `docs/plan-171-port.md` (P0). Stock 1.7.1 ends at
+`0x081C59B4`; its M7 zero gap starts at `0x080D82D4`. The image may grow to `0x19FE98` (image end `0x081DFE98`,
+bento-playground's proven size on the same hardware revision); `0x081E0000`+ stays forbidden.
+
+| Block | Range | Size | Use |
+|---|---|---|---|
+| M7 trampolines | `0x080D8400..0x080D8800` | 1 KB | bank 1 (reachable by poly AT's `bne.w`, +-1 MB); P0: the four trace trampolines (152 B) |
+| CTRL_STARTUP | `0x080D8800..0x080D8900` | 256 B | the clean-start stub (60 B, `strd`); bank 1, because it runs before stock's MPU setup |
+| DSP window A | `0x080D8900..0x080E0000` | 30,464 B | P4: the DSP trampolines (0x140) and the hot DSP (28,692 B; 1,452 B left; 0x100 aligned, ends at the M7 image's end) |
+| M7 code | `0x081C5A00..0x081C9E00` | 17 KB | `m7.elf`, first block of the append run in flash bank 2 (2,990 B in P0) |
+| CTRL_INPUT | `0x081C9E00..0x081CA000` | 512 B | the hold shortcuts' input hook (later) |
+| COND_UI, M4_CODE | `0x081CA000`, `0x081CA100..0x081CF900` | 256 B, 22 KB | probability helpers (later); the black box (19,228 B in P0) |
+| HOLD, CTRL, STEP, M4_POLY, SYNTH_UI, SYNTH | `0x081CF900..0x081DBD00` | | fixed slots for P2..P4 |
+| DSP cold | `0x081DBD00..0x081DFE98` | 16,792 B | P4: the cold DSP (4,372 B: `build.DSP_COLD_FUNCS`: event-rate code and conditional per-block paths, e.g. `wt_frame_dc` while Position moves, `glide_coef` while gliding; their instructions are in the measured counts); the image ends `0x081DCE14` (12,420 B under the ceiling) |
+
+RAM: stock 1.7.1's M7 stack moved up into 1.6.8's slice, so the build moves it down 0xF40 (all twelve literals, all or
+none: `m7_stack_move`): heap `0x24020AA8..0x24049B48` (3,904 B less than stock), stack `0x24049B48..0x2404DB48` (16 KB),
+RAMCHK axi `0x2404DB48..0x2404DB80`, the slice `0x2404DB80..0x24050000` (0x2480 B; RAMCHK top from `+0x2000`). The
+clean-start stub zeroes `0x2404DB48..0x24050000` with `strd`. Stock's boot check (limit `0x24050000`) passes the moved
+stack top; build.py hashes it (`check_boot_check`).
+
+Step on 1.7.1 (P3, 5.03): drum encoders 5-8 (Condition, Retrig, Division, Ramp), piano encoder 7 (Condition),
+hold-to-inspect, `be_step_v1` save / load with the legacy migration, strike velocity, pad defaults / locks, AT Rec / AT Out
+(piano Sequence view, encoders 5 / 6) and the curves sidecar, with every stock view field from the 1.7.1 table (drum view
++0x40, piano view +0xB0, slot stride 0x470, UI event ids +2: `EV_ENCODER` 0xD1, tabs 0x4B..0x4D). Not on 1.7.1: the Note
+Mod button (the M7 `nmod` group is left out, so the button and its bar are hidden: `BE_NO_NMOD`), the External INST rows
+and Mod Matrix (`mx`), curves on internal instruments (`inta_curve`). Stock 1.7.1's document reader also reads
+`/Plugins/*.xml`; those reads (only the card root's `/Plugins/`, after an optional drive prefix: a project in a folder
+named Plugins is still a project) leave the project's load state alone (`BE_DOC_SKIP_PLUGINS`). P3 review: the step
+code's allocations (strike state, Note Mod / modulation settings, the curve pool) run with interrupts masked like the
+black box's (`BE_ALLOC_ATOMIC`, m4_step.c `bump_take`), and drum slots 5-8 are bound only while each is empty or holds
+one of our keys (`BE_DRUM_SLOT_BACKOFF`; the piano slots already backed off).
+
+Analog on 1.7.1 (P4, 5.04): the whole BE4.21-4.46 Wavetable synth engine (Analog / VA oscillators, native properties Type /
+Shape / Sync / Glide / Sub FM / FM 1>2 / FM Atk / FM Dec, chunked and mixed sync, Shape modulation, FM on Wavetable
+oscillators, FM Env 1 / 2 as Mod Matrix sources, Sub FM / FM 1>2 as destinations, the piano-roll destination list, the
+pane identity / titles / hints). Every stock offset, frame slot, event id and template bound the analog code names is a
+table entry (analog.cpp's oscillator / sub / parameter fields too: `S_OSC_*`, `S_SUB_*`, `S_PARAM_*`, the BE4.46 literals on
+1.6.8) and `synth_witness.py` reads each back from stock's code at every analog build (both bases). 1.7.1 differences the
+build handles: the property template has 0x321 entries and its users hold the count in `movw lr` / `mov.w r8` (patched to
+0x329 / 0x328, no pad entry: the last run is the insert plugin's, which a stale last index would cut by 8), the synth view's
+fields +0x40, UI ids +2 (`S_EV_ROW_REFRESH` 0xC5: m4_synth.c's 0xC3 is a no-op on 1.7.1), the Mod Matrix view +0x58. The DSP is
+split (`dsp/dsp_split.ld`): window A holds the per-sample / per-block code, the cold block in bank 2 the event-rate code
+(`check_dsp_elf` refuses a per-sample function there). drums stays left out.
 
 ## Not yet
 
@@ -688,18 +738,20 @@ condition passes *and* its probability roll passes.
 - **Storage:** the note record's `+20` word (notes only; stock uses `+20` for
   automation/XY/scene items): tag `0xB5`, condition (7 bits), retrigger hits (4),
   division index + 1 (4, 0 = 1/16), ramp (signed 8 bits, %). All defaults → word 0, a
-  stock-identical note. Saved as XML attribute `be_step_v1` (save hook `0x0812F4F0`,
-  load hook `0x0812FBB4`, where stock has just parsed `cond` and is about to insert the
+  stock-identical note. Saved as XML attribute `be_step_v1` (save hook `STEP_SAVE_SITE`,
+  load hook `STEP_LOAD_SITE`, where stock has just parsed `cond` and is about to insert the
   record). **Migration:** conditions saved by v2.4–v3.2 in the probability byte
   (100–173) move into the word on load and probability becomes Always.
-- **Encoders:** four empty parameter-registry keys (`*0x30031484`, 499 × 32 B) are
-  claimed per boot from the top (`0x1F2` down) and registered as lists (labels generated
-  from `build.py` into `step_tables.h`). Drum: keys go into stock's step-view slot table
-  `0x300000BC` entries 5–8 before stock's header builder (`0x0815C27C`); values and titles
-  are set after it; encoder events (`0x0815CAA0`) edit the matching held/selected steps
-  (stock's matcher), publish and redraw. Piano: slot 7 (empty in stock's flash key table
-  `0x0819E7FC`) is bound after stock's header (`0x081599BC`); events (`0x0815A598`) edit
-  the selection list and commit through stock's `FUN_08157860`.
+- **Encoders:** empty parameter-registry keys (`S_REGISTRY`, `S_REG_KEYS` x 32 B) are
+  claimed per boot from `S_CLAIM_TOP - 1` down (1.6.x: the registry's top; 1.7.1: `0x1F2`, below
+  stock's new plugin keys, so the same eleven keys as on 1.6.8) and registered as lists (labels
+  generated from `build.py` into `step_tables.h`). Drum: keys go into stock's step-view slot table
+  (`S_DRUM_KEYS`) entries 5–8 before stock's header builder (`DRUM_HEADER`); values and titles are
+  set after it; encoder events (`DRUM_ENCODER`) edit the matching held/selected steps (stock's
+  matcher), publish and redraw. Piano: slot 7 (empty in stock's flash key table, checked at every
+  build) is bound after stock's header (`PIANO_HEADER`); events (`PIANO_EVENT`) edit the selection
+  list and commit through stock's `PIANO_COMMIT`. Addresses: the base tables (1.6.1 history in
+  the sections below); view fields and slot geometry: `S_DRUM_V_*`, `S_PIANO_*`, `S_SLOT_*`.
 - **Playback:** the condition gate reads the word (`cond_decide(seq, prob, word)`): a
   condition there gates, then stock rolls the probability. The retrigger scheduler takes
   hits/division/ramp from the word (pad-16 prototype removed). Legacy byte conditions
